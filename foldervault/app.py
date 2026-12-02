@@ -6,9 +6,9 @@ from gi.repository import Gtk, Gio, GLib
 from .core import encrypt_folder, unlock_folder, lock_folder, VaultError, is_mountpoint
 from pathlib import Path
 
-class PasswordWindow(Gtk.Window):
-    def __init__(self, title, prompt, confirm=False):
-        super().__init__(title=title)
+class PasswordWindow(Gtk.ApplicationWindow):
+    def __init__(self, app, title, prompt, confirm=False):
+        super().__init__(application=app, title=title)
         self.password = None
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         box.set_margin_top(20); box.set_margin_bottom(20); box.set_margin_start(20); box.set_margin_end(20)
@@ -34,8 +34,8 @@ class PasswordWindow(Gtk.Window):
 def show_error(parent, message):
     d = Gtk.AlertDialog(message=message); d.show(parent)
 
-def ask_password(title, prompt, confirm=False):
-    win = PasswordWindow(title, prompt, confirm)
+def ask_password(app, title, prompt, confirm=False):
+    win = PasswordWindow(app, title, prompt, confirm)
     loop = GLib.MainLoop()
     win.connect('close-request', lambda *_: loop.quit())
     win.present(); loop.run()
@@ -61,12 +61,12 @@ def main():
                 result = lock_folder(args.path); notify('FolderVault', f'Locked {Path(args.path).name}.')
             else:
                 is_encrypt = args.action == 'encrypt'
-                pw = ask_password('Encrypt folder' if is_encrypt else 'Unlock folder',
+                pw = ask_password(_app, 'Encrypt folder' if is_encrypt else 'Unlock folder',
                     'Choose a strong password. The original will be replaced only after verification.' if is_encrypt else 'Enter the vault password.', is_encrypt)
                 if pw is None: return
                 result = encrypt_folder(args.path, pw) if is_encrypt else unlock_folder(args.path, pw)
                 notify('FolderVault', f'{"Encrypted and unlocked" if is_encrypt else "Unlocked"}: {result if isinstance(result,str) else result["plain"]}')
         except Exception as e:
-            d = Gtk.AlertDialog(message=str(e)); d.show(None)
+            d = Gtk.AlertDialog(message=str(e)); d.show(_app.get_active_window())
     app.connect('activate', activate); app.run([])
 if __name__ == '__main__': main()
