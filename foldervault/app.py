@@ -7,32 +7,54 @@ from .core import encrypt_folder, unlock_folder, lock_folder, VaultError, is_mou
 from pathlib import Path
 
 class PasswordWindow(Gtk.ApplicationWindow):
+    """Compact, non-resizable password prompt for the desktop session."""
     def __init__(self, app, title, prompt, confirm=False):
         super().__init__(application=app, title=title)
         self.password = None
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_top(20); box.set_margin_bottom(20); box.set_margin_start(20); box.set_margin_end(20)
-        label = Gtk.Label(label=prompt); label.set_wrap(True); label.set_xalign(0)
+        self.set_default_size(340, 1)
+        self.set_resizable(False)
+        self.set_modal(True)
+        self.set_deletable(True)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(14)
+        box.set_margin_bottom(14)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
+
+        label = Gtk.Label(label=prompt)
+        label.set_wrap(True)
+        label.set_xalign(0)
         box.append(label)
-        password_label = Gtk.Label(label='Password'); password_label.set_xalign(0)
-        self.entry = Gtk.PasswordEntry(); self.entry.set_show_peek_icon(True)
-        box.append(password_label); box.append(self.entry)
+
+        self.entry = Gtk.PasswordEntry()
+        self.entry.set_show_peek_icon(True)
+        self.entry.set_activates_default(True)
+        self.entry.set_hexpand(True)
+        self.entry.set_placeholder_text('Enter password') if hasattr(self.entry, 'set_placeholder_text') else None
+        box.append(self.entry)
+
         self.confirm = None
         if confirm:
-            confirm_label = Gtk.Label(label='Confirm password'); confirm_label.set_xalign(0)
-            self.confirm = Gtk.PasswordEntry(); self.confirm.set_show_peek_icon(True)
-            box.append(confirm_label); box.append(self.confirm)
+            self.confirm = Gtk.PasswordEntry()
+            self.confirm.set_show_peek_icon(True)
+            self.confirm.set_activates_default(True)
+            self.confirm.set_placeholder_text('Confirm password') if hasattr(self.confirm, 'set_placeholder_text') else None
+            box.append(self.confirm)
+
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        cancel = Gtk.Button(label='Cancel'); cancel.connect('clicked', lambda *_: self.close())
-        ok = Gtk.Button(label='Continue'); ok.add_css_class('suggested-action'); ok.connect('clicked', self.submit)
-        buttons.append(cancel); buttons.append(ok); box.append(buttons)
-        self.set_child(box); self.set_default_size(390, 220 if confirm else 190); self.set_modal(True)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label='Cancel')
+        cancel.connect('clicked', lambda *_: self.close())
+        ok = Gtk.Button(label='Continue')
+        ok.add_css_class('suggested-action')
+        ok.connect('clicked', self.submit)
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        self.set_child(box)
+        self.set_default_widget(ok)
         self.entry.grab_focus()
-    def submit(self, *_):
-        p = self.entry.get_text()
-        if len(p) < 8: show_error(self, 'Password must be at least 8 characters.'); return
-        if self.confirm is not None and p != self.confirm.get_text(): show_error(self, 'Passwords do not match.'); return
-        self.password = p; self.close()
 
 def show_error(parent, message):
     d = Gtk.AlertDialog(message=message); d.show(parent)
@@ -65,7 +87,7 @@ def main():
             else:
                 is_encrypt = args.action == 'encrypt'
                 pw = ask_password(_app, 'Encrypt folder' if is_encrypt else 'Unlock folder',
-                    'Choose a strong password. The original will be replaced only after verification.' if is_encrypt else 'Enter the vault password.', is_encrypt)
+                    'Create a password (8+ characters).' if is_encrypt else 'Enter your vault password.', is_encrypt)
                 if pw is None: return
                 result = encrypt_folder(args.path, pw) if is_encrypt else unlock_folder(args.path, pw)
                 notify('FolderVault', f'{"Encrypted and unlocked" if is_encrypt else "Unlocked"}: {result if isinstance(result,str) else result["plain"]}')
