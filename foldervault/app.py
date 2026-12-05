@@ -29,7 +29,6 @@ class PasswordWindow(Gtk.ApplicationWindow):
 
         self.entry = Gtk.PasswordEntry()
         self.entry.set_show_peek_icon(True)
-        self.entry.set_activates_default(True)
         self.entry.set_hexpand(True)
         self.entry.set_placeholder_text('Enter password') if hasattr(self.entry, 'set_placeholder_text') else None
         box.append(self.entry)
@@ -38,7 +37,6 @@ class PasswordWindow(Gtk.ApplicationWindow):
         if confirm:
             self.confirm = Gtk.PasswordEntry()
             self.confirm.set_show_peek_icon(True)
-            self.confirm.set_activates_default(True)
             self.confirm.set_placeholder_text('Confirm password') if hasattr(self.confirm, 'set_placeholder_text') else None
             box.append(self.confirm)
 
