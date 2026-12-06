@@ -54,6 +54,24 @@ class PasswordWindow(Gtk.ApplicationWindow):
         self.set_default_widget(ok)
         self.entry.grab_focus()
 
+    def submit(self, *_args):
+        password = self.entry.get_text()
+        if not password:
+            self.entry.grab_focus()
+            return
+        if self.confirm is not None:
+            confirmation = self.confirm.get_text()
+            if password != confirmation:
+                self.confirm.set_text('')
+                self.confirm.grab_focus()
+                return
+            if len(password) < 8:
+                self.confirm.set_text('')
+                self.confirm.grab_focus()
+                return
+        self.password = password
+        self.close()
+
 def show_error(parent, message):
     d = Gtk.AlertDialog(message=message); d.show(parent)
 

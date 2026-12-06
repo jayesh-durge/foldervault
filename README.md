@@ -1,18 +1,21 @@
-# FolderVault 0.1.5
+# FolderVault 0.1.6
 
-GTK4 + gocryptfs folder encryption with Nautilus context-menu integration.
+Nautilus right-click integration for gocryptfs folder vaults on Arch Linux.
 
-## Update
-
-Extract the archive and run:
+## Dependencies
 
 ```bash
-cd foldervault
+sudo pacman -S gocryptfs fuse3 python python-gobject gtk4 nautilus-python
+```
+
+## Install
+
+```bash
 chmod +x install.sh
 ./install.sh
 nautilus -q
 ```
 
-This release removes unsupported `Gtk.PasswordEntry.set_activates_default()` calls. The Continue button remains the explicit submit action.
+Then reopen Nautilus. Right-click a folder to encrypt it, or a vault/decrypted folder to unlock/lock it.
 
-Test with disposable folders first and keep backups of important data.
+Use disposable test data first and keep independent backups of important files.
