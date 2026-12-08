@@ -31,6 +31,7 @@ class PasswordWindow(Gtk.ApplicationWindow):
         self.entry.set_show_peek_icon(True)
         self.entry.set_hexpand(True)
         self.entry.set_placeholder_text('Enter password') if hasattr(self.entry, 'set_placeholder_text') else None
+        self.entry.connect('activate', self._on_entry_activate)
         box.append(self.entry)
 
         self.confirm = None
@@ -38,6 +39,7 @@ class PasswordWindow(Gtk.ApplicationWindow):
             self.confirm = Gtk.PasswordEntry()
             self.confirm.set_show_peek_icon(True)
             self.confirm.set_placeholder_text('Confirm password') if hasattr(self.confirm, 'set_placeholder_text') else None
+            self.confirm.connect('activate', self.submit)
             box.append(self.confirm)
 
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -53,6 +55,12 @@ class PasswordWindow(Gtk.ApplicationWindow):
         self.set_child(box)
         self.set_default_widget(ok)
         self.entry.grab_focus()
+
+    def _on_entry_activate(self, *_args):
+        if self.confirm is not None and not self.confirm.get_text():
+            self.confirm.grab_focus()
+            return
+        self.submit()
 
     def submit(self, *_args):
         password = self.entry.get_text()
