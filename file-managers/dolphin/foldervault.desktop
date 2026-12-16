@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Service
+MimeType=inode/directory;
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+Actions=toggle;lock;unlock;
+X-KDE-Submenu=FolderVault
+Icon=security-high
+
+[Desktop Action toggle]
+Name=Encrypt / Lock / Unlock
+Icon=security-high
+Exec="__BIN__" toggle %f
+
+[Desktop Action unlock]
+Name=Unlock Folder
+Icon=unlock
+Exec="__BIN__" unlock %f
+
+[Desktop Action lock]
+Name=Lock Folder
+Icon=lock
+Exec="__BIN__" lock %f

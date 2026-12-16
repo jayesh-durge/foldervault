@@ -8,8 +8,79 @@ CONFIG = 'gocryptfs.conf'
 MARKER = '.foldervault.json'
 HIDDEN_SUFFIX = '.foldervault'
 LEGACY_SUFFIX = '-decrypted'
+IS_WINDOWS = os.name == 'nt'
+_FILE_ATTRIBUTE_HIDDEN = 0x02
 
 class VaultError(RuntimeError): pass
+
+def _set_hidden(path: Path):
+    """Ensure hidden files/folders are also hidden in Windows File Explorer."""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        GetFileAttributesW = ctypes.windll.kernel32.GetFileAttributesW
+        SetFileAttributesW = ctypes.windll.kernel32.SetFileAttributesW
+        attrs = GetFileAttributesW(str(path))
+        if attrs != -1 and not (attrs & _FILE_ATTRIBUTE_HIDDEN):
+            SetFileAttributesW(str(path), attrs | _FILE_ATTRIBUTE_HIDDEN)
+    except Exception:
+        pass
+
+def _find_engine() -> str:
+    if IS_WINDOWS:
+        for candidate in ('cppcryptfsctl.exe', 'cppcryptfsctl'):
+            found = shutil.which(candidate)
+            if found:
+                return found
+        raise VaultError(
+            'cppcryptfsctl is not installed or not in PATH. '
+            'Install cppcryptfs (gocryptfs-compatible engine for Windows) and Dokany/WinFsp.'
+        )
+    found = shutil.which('gocryptfs')
+    if found:
+        return found
+    raise VaultError('gocryptfs is not installed. Install it using your package manager (e.g., sudo pacman -S gocryptfs).')
+
+def _run_cppcryptfsctl(args, *, password=None, check=True):
+    cmd = [_find_engine(), *args]
+    stdin_data = None
+    if password is not None:
+        stdin_data = password + '\n'
+    kwargs = {'text': True, 'stdout': subprocess.PIPE, 'stderr': subprocess.PIPE}
+    if IS_WINDOWS:
+        kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    if stdin_data is not None:
+        p = subprocess.run(cmd, input=stdin_data, **kwargs)
+    else:
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, **kwargs)
+    if check and p.returncode:
+        raise VaultError((p.stderr or p.stdout or 'cppcryptfsctl failed').strip())
+    return p
+
+def _engine_init(cipher: Path, password: str):
+    if IS_WINDOWS:
+        _run_cppcryptfsctl(['--init=' + str(cipher)], password=password)
+    else:
+        run_with_pass(['gocryptfs', '-init', str(cipher)], password)
+
+def _engine_mount(cipher: Path, plain: Path, password: str):
+    if IS_WINDOWS:
+        _run_cppcryptfsctl(['--mount=' + str(cipher), '--drive=' + str(plain)], password=password)
+    else:
+        run_with_pass(['gocryptfs', str(cipher), str(plain)], password)
+
+def _engine_unmount(plain: Path, *, check=True):
+    if IS_WINDOWS:
+        return _run_cppcryptfsctl(['--unmount=' + str(plain)], check=check)
+    p = subprocess.run(['fusermount3', '-u', str(plain)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if check and p.returncode:
+        raise VaultError((p.stderr or 'Could not unmount. Close files using this folder and try again.').strip())
+    return p
+
+def _engine_sync(cipher: Path):
+    if not IS_WINDOWS:
+        run(['sync', '-f', str(cipher)])
 
 def run(args, *, password=None, check=True):
     env = os.environ.copy()
@@ -50,11 +121,26 @@ def run_with_pass(args, password):
         raise VaultError((p.stderr or p.stdout or 'gocryptfs failed').strip())
     return p
 
+def _windows_norm(p: str) -> str:
+    return os.path.normcase(os.path.normpath(p)).rstrip('\\/')
+
 def is_mountpoint(path: Path) -> bool:
     try:
-        return os.path.ismount(path)
+        if os.path.ismount(path):
+            return True
     except OSError:
         return False
+    if IS_WINDOWS:
+        try:
+            target = _windows_norm(str(path.absolute()))
+            p = _run_cppcryptfsctl(['--list'], check=False)
+            if p.returncode == 0:
+                for line in (p.stdout or '').splitlines():
+                    if target and target in _windows_norm(line):
+                        return True
+        except Exception:
+            pass
+    return False
 
 def vault_marker(cipher: Path) -> Path: return cipher / MARKER
 
@@ -162,6 +248,7 @@ def _write_marker(cipher: Path, name: str, *, state: str = 'locked'):
         with os.fdopen(fd, 'w') as f:
             json.dump(data, f); f.write('\n'); f.flush(); os.fsync(f.fileno())
         os.replace(tmp, p)
+        _set_hidden(p)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
@@ -182,6 +269,7 @@ def _restore_cipher_in_place(plain: Path, hidden: Path):
         if temp_empty.exists():
             raise VaultError(f'Temporary path already exists: {temp_empty}')
         os.rename(plain, temp_empty)
+        _set_hidden(temp_empty)
         try:
             os.rename(hidden, plain)
         except Exception:
@@ -196,7 +284,7 @@ def encrypt_folder(source: str, password: str, *, keep_unlocked=True):
     src = Path(source).expanduser().absolute()
     if not src.is_dir() or src.is_symlink(): raise VaultError('Select a real directory, not a symlink.')
     if not password or len(password) < 8: raise VaultError('Use a password of at least 8 characters.')
-    if shutil.which('gocryptfs') is None: raise VaultError('gocryptfs is not installed. Install it with: sudo pacman -S gocryptfs')
+    _find_engine()
     if is_mountpoint(src): raise VaultError('The selected folder is already a mount point.')
     state = get_folder_state(src)
     if state != 'normal':
@@ -210,10 +298,12 @@ def encrypt_folder(source: str, password: str, *, keep_unlocked=True):
     moved = hidden_created = mount_created = mounted = False
     try:
         os.rename(src, staging); moved = True
+        _set_hidden(staging)
         hidden.mkdir(mode=0o700); hidden_created = True
-        run_with_pass(['gocryptfs', '-init', str(hidden)], password)
+        _set_hidden(hidden)
+        _engine_init(hidden, password)
         src.mkdir(mode=0o700); mount_created = True
-        run_with_pass(['gocryptfs', str(hidden), str(src)], password); mounted = True
+        _engine_mount(hidden, src, password); mounted = True
         _copy_contents(staging, src)
         copied_manifest = _walk_manifest(src)
         if copied_manifest != original_manifest:
@@ -221,21 +311,22 @@ def encrypt_folder(source: str, password: str, *, keep_unlocked=True):
         # Persist vault metadata before removing the staged original.
         _write_marker(hidden, src.name, state='unlocked' if keep_unlocked else 'locked')
         # Ensure encrypted data is flushed and unmounted before deleting the staged original.
-        run(['sync', '-f', str(hidden)])
-        run(['fusermount3', '-u', str(src)]); mounted = False
+        _engine_sync(hidden)
+        _engine_unmount(src); mounted = False
         # Re-check after unmount: gocryptfs config must exist and cipher data must be present.
         if not (hidden / CONFIG).is_file(): raise VaultError('Verification failed: gocryptfs config is missing.')
         # Remove only after a successful verified migration.
         shutil.rmtree(staging)
         if keep_unlocked:
-            run_with_pass(['gocryptfs', str(hidden), str(src)], password)
+            _engine_mount(hidden, src, password)
             mounted = True
         else:
             _restore_cipher_in_place(src, hidden)
         return {'cipher': str(hidden if mounted else src), 'plain': str(src), 'unlocked': mounted}
     except Exception:
         if mounted and src.exists():
-            subprocess.run(['fusermount3', '-u', str(src)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try: _engine_unmount(src, check=False)
+            except Exception: pass
         # Roll back only if source staging still exists and destination can be restored safely.
         if moved and staging.exists():
             if hidden_created and hidden.exists(): shutil.rmtree(hidden, ignore_errors=True)
@@ -267,7 +358,7 @@ def unlock_folder(cipher_path: str, password: str):
         plain.mkdir(mode=0o700, exist_ok=True)
         _write_marker(hidden, plain.name, state='unlocked')
         try:
-            run_with_pass(['gocryptfs', str(hidden), str(plain)], password)
+            _engine_mount(hidden, plain, password)
         except Exception:
             _write_marker(hidden, plain.name, state='locked')
             raise
@@ -294,15 +385,17 @@ def unlock_folder(cipher_path: str, password: str):
         raise VaultError(f'Hidden vault path already exists: {hidden}')
 
     os.rename(plain, hidden)
+    _set_hidden(hidden)
     mount_created = False
     try:
         plain.mkdir(mode=0o700)
         mount_created = True
         _write_marker(hidden, plain.name, state='unlocked')
-        run_with_pass(['gocryptfs', str(hidden), str(plain)], password)
+        _engine_mount(hidden, plain, password)
     except Exception:
         if is_mountpoint(plain):
-            subprocess.run(['fusermount3', '-u', str(plain)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try: _engine_unmount(plain, check=False)
+            except Exception: pass
         if mount_created and plain.exists() and not is_mountpoint(plain):
             try: plain.rmdir()
             except OSError: pass
@@ -324,9 +417,7 @@ def lock_folder(plain_path: str):
 
     if state == 'unlocked_inplace':
         hidden = hidden_cipher_for(path)
-        p = subprocess.run(['fusermount3', '-u', str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        if p.returncode:
-            raise VaultError((p.stderr or 'Could not unmount. Close files using this folder and try again.').strip())
+        _engine_unmount(path)
         _restore_cipher_in_place(path, hidden)
         return str(path)
 
@@ -340,9 +431,7 @@ def lock_folder(plain_path: str):
         if not cipher:
             raise VaultError('This does not appear to be a FolderVault decrypted folder.')
         if is_mountpoint(path):
-            p = subprocess.run(['fusermount3', '-u', str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            if p.returncode:
-                raise VaultError((p.stderr or 'Could not unmount. Close files using this folder and try again.').strip())
+            _engine_unmount(path)
         if path.exists() and not any(path.iterdir()):
             path.rmdir()
         return str(cipher)
