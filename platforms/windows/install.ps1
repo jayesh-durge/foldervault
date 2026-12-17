@@ -1,5 +1,7 @@
 param(
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$SkipDeps,
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,6 +20,24 @@ if ($Uninstall) {
     exit 0
 }
 
+if (-not $SkipDeps) {
+    $DepsScript = Join-Path $PSScriptRoot "install_deps.ps1"
+    & $DepsScript -DryRun:$DryRun
+    if ($LASTEXITCODE -ne 0 -and -not $DryRun) {
+        Write-Warning "Dependency installation finished with warnings or errors; continuing setup."
+    }
+    if (-not $DryRun) {
+        $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
+        $user = [Environment]::GetEnvironmentVariable("Path", "User")
+        $env:Path = "$machine;$user"
+    }
+}
+
+if ($DryRun) {
+    Write-Host "[dry-run] Would install FolderVault to $InstallDir and register Windows File Explorer context menu."
+    exit 0
+}
+
 $PythonW = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
 if (-not $PythonW) {
     $Python = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
@@ -25,7 +45,7 @@ if (-not $PythonW) {
         $Python = (Get-Command python -ErrorAction SilentlyContinue).Source
     }
     if (-not $Python) {
-        Write-Error "Python 3 is required. Install it from python.org and make sure python is in PATH."
+        Write-Error "Python 3 is required and could not be found after dependency setup."
     }
     $Candidate = Join-Path (Split-Path $Python) "pythonw.exe"
     $PythonW = if (Test-Path $Candidate) { $Candidate } else { $Python }
@@ -33,8 +53,14 @@ if (-not $PythonW) {
 
 $Engine = Get-Command cppcryptfsctl.exe -ErrorAction SilentlyContinue
 if (-not $Engine) {
-    Write-Warning "cppcryptfsctl.exe was not found in PATH."
-    Write-Warning "Install cppcryptfs (gocryptfs-compatible Windows engine) and Dokany/WinFsp before using FolderVault."
+    $DefaultCtl = @(
+        (Join-Path $env:ProgramFiles "cppcryptfs\cppcryptfsctl.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "cppcryptfs\cppcryptfsctl.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\cppcryptfs\cppcryptfsctl.exe")
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $DefaultCtl) {
+        Write-Warning "cppcryptfsctl.exe was not found yet. Restart Windows if Dokany/cppcryptfs was just installed."
+    }
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
