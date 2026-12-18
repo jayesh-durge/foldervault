@@ -20,12 +20,13 @@ install -m 644 "$ROOT/nautilus-extension/foldervault.py" "$HOME/.local/share/nau
 cat > "$HOME/.local/share/applications/foldervault.desktop" <<EOF
 [Desktop Entry]
 Name=FolderVault
-Comment=Encrypt and unlock folders with gocryptfs
+Comment=FolderVault 0.1.4 - encrypt and unlock folders with gocryptfs
 Exec=$HOME/.local/bin/foldervault encrypt %f
 Icon=security-high
 Terminal=false
 Type=Application
 Categories=Utility;Security;
+StartupWMClass=io.github.foldervault.FolderVault
 EOF
 printf '\nInstalled FolderVault. Ensure ~/.local/bin is in PATH. Restart Nautilus with: nautilus -q\n'
 printf 'Then reopen Nautilus. Right-click a folder to use FolderVault.\n'
