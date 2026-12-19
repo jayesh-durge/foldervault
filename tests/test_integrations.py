@@ -286,6 +286,8 @@ class TestDolphinAndThunarAndWindows(unittest.TestCase):
         install_ps1 = (REPO_ROOT / 'scripts/windows/install.ps1').read_text(encoding='utf-8')
         deps_ps1 = (REPO_ROOT / 'scripts/windows/install_deps.ps1').read_text(encoding='utf-8')
         self.assertIn('`"%1`"', install_ps1)
+        self.assertIn('[switch]$Verify', install_ps1)
+        self.assertIn('function Invoke-Verify', install_ps1)
         self.assertIn('dokany2', deps_ps1)
         self.assertNotIn('"dokany"', deps_ps1)
         self.assertNotIn('WinFsp', deps_ps1)
@@ -368,6 +370,28 @@ class TestInstallers(unittest.TestCase):
             )
             self.assertEqual((fake_home / '.profile').read_text(encoding='utf-8').count('FolderVault installer'), 1)
 
+            # Standalone --verify passes on a complete install.
+            verify_ok = subprocess.run(
+                ['bash', str(REPO_ROOT / 'scripts/linux/install.sh'), '--verify'],
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(verify_ok.returncode, 0, verify_ok.stdout + verify_ok.stderr)
+            self.assertIn('[PASS]', verify_ok.stdout)
+            self.assertIn('0 failed', verify_ok.stdout)
+
+            # Standalone --verify fails when a required installed file is missing.
+            (fake_home / '.local/share/nautilus-python/extensions/foldervault.py').unlink()
+            verify_fail = subprocess.run(
+                ['bash', str(REPO_ROOT / 'scripts/linux/install.sh'), '--verify'],
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(verify_fail.returncode, 0)
+            self.assertIn('[FAIL] Nautilus extension missing', verify_fail.stdout)
+
     def test_linux_install_deps_all_package_managers(self) -> None:
         pm_expected = {
             'pacman': ('gocryptfs', 'fuse3', 'python', 'python-gobject', 'gtk4', 'nautilus-python'),
@@ -377,6 +401,7 @@ class TestInstallers(unittest.TestCase):
             'xbps-install': ('gocryptfs', 'fuse3', 'python3', 'python3-gobject', 'gtk4', 'nautilus-python'),
             'apk': ('gocryptfs', 'fuse3', 'python3', 'py3-gobject3', 'gtk4.0'),
         }
+        bash_bin = shutil.which('bash') or '/bin/bash'
         for pm, pkgs in pm_expected.items():
             with tempfile.TemporaryDirectory() as td:
                 fakebin = Path(td)
@@ -391,7 +416,7 @@ class TestInstallers(unittest.TestCase):
                             (fakebin / tool).symlink_to(src)
                             break
                 res = subprocess.run(
-                    ['/usr/bin/bash', str(REPO_ROOT / 'scripts/linux/install_deps.sh'), '--dry-run'],
+                    [bash_bin, str(REPO_ROOT / 'scripts/linux/install_deps.sh'), '--dry-run'],
                     env={'PATH': str(fakebin), 'HOME': td},
                     text=True,
                     capture_output=True,

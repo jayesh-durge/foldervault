@@ -19,6 +19,7 @@ chmod +x scripts/linux/install.sh scripts/linux/install_deps.sh
 Useful flags:
 - `./scripts/linux/install.sh --dry-run` — preview what would be installed without modifying the system.
 - `./scripts/linux/install.sh --skip-deps` — skip automatic dependency installation.
+- `./scripts/linux/install.sh --verify` — run the post-install pass/fail verification report standalone.
 - `./scripts/linux/install_deps.sh` — run dependency setup standalone.
 
 Then restart your file manager:
@@ -40,6 +41,7 @@ The installer automatically runs `install_deps.ps1`, which installs any missing 
 Useful flags:
 - `.\scripts\windows\install.ps1 -DryRun` — preview dependency commands without making changes.
 - `.\scripts\windows\install.ps1 -SkipDeps` — skip automatic dependency installation.
+- `.\scripts\windows\install.ps1 -Verify` — run the post-install pass/fail verification report standalone.
 - `.\scripts\windows\install.ps1 -Uninstall` — remove the context menu and installed files.
 - `.\scripts\windows\install_deps.ps1` — run dependency setup standalone.
 
