@@ -3,7 +3,7 @@ import argparse, getpass, sys
 import gi
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Gio, GLib
-from .core import encrypt_folder, unlock_folder, lock_folder, VaultError, is_mountpoint
+from .core import encrypt_folder, unlock_folder, lock_folder, get_folder_state, VaultError, is_mountpoint
 from pathlib import Path
 
 class PasswordWindow(Gtk.ApplicationWindow):
@@ -99,14 +99,28 @@ def main():
     def activate(_app):
         try:
             if args.action == 'lock':
-                result = lock_folder(args.path); notify('FolderVault', f'Locked {Path(args.path).name}.')
-            else:
-                is_encrypt = args.action == 'encrypt'
-                pw = ask_password(_app, 'Encrypt folder' if is_encrypt else 'Unlock folder',
-                    'Create a password (8+ characters).' if is_encrypt else 'Enter your vault password.', is_encrypt)
+                result = lock_folder(args.path)
+                notify('FolderVault', f'Locked {Path(result).name}.')
+            elif args.action == 'unlock':
+                pw = ask_password(_app, 'Unlock folder', 'Enter your vault password.', False)
                 if pw is None: return
-                result = encrypt_folder(args.path, pw) if is_encrypt else unlock_folder(args.path, pw)
-                notify('FolderVault', f'{"Encrypted and unlocked" if is_encrypt else "Unlocked"}: {result if isinstance(result,str) else result["plain"]}')
+                result = unlock_folder(args.path, pw)
+                notify('FolderVault', f'Unlocked: {result}')
+            else:
+                state = get_folder_state(args.path)
+                if state in ('unlocked_inplace', 'unlocked_legacy', 'hidden_cipher_mounted'):
+                    result = lock_folder(args.path)
+                    notify('FolderVault', f'Locked {Path(result).name}.')
+                elif state in ('locked_inplace', 'detached_locked', 'hidden_cipher_unmounted'):
+                    pw = ask_password(_app, 'Unlock folder', 'Enter your vault password.', False)
+                    if pw is None: return
+                    result = unlock_folder(args.path, pw)
+                    notify('FolderVault', f'Unlocked: {result}')
+                else:
+                    pw = ask_password(_app, 'Encrypt folder', 'Create a password (8+ characters).', True)
+                    if pw is None: return
+                    result = encrypt_folder(args.path, pw)
+                    notify('FolderVault', f'Encrypted and unlocked: {result["plain"]}')
         except Exception as e:
             d = Gtk.AlertDialog(message=str(e)); d.show(_app.get_active_window())
     app.connect('activate', activate); app.run([])
