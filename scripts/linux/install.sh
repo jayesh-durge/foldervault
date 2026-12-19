@@ -47,15 +47,18 @@ BIN_PATH="$HOME/.local/bin/foldervault"
 install -d "$HOME/.local/bin" "$HOME/.local/lib/foldervault" "$HOME/.local/share/applications"
 rm -rf "$HOME/.local/lib/foldervault"
 cp -r "$REPO_ROOT/foldervault" "$HOME/.local/lib/foldervault"
+find "$HOME/.local/lib/foldervault" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
 
 cat > "$BIN_PATH" <<EOF
 #!/usr/bin/env bash
 export PYTHONPATH="\$HOME/.local/lib\${PYTHONPATH:+:\$PYTHONPATH}"
-exec "$PYTHON_BIN" -m foldervault.app "\$@"
+exec "$PYTHON_BIN" -m foldervault "\$@"
 EOF
 chmod +x "$BIN_PATH"
 
-cat > "$HOME/.local/share/applications/foldervault.desktop" <<EOF
+# Remove legacy desktop filename if present so notifications match the app_id.
+rm -f "$HOME/.local/share/applications/foldervault.desktop"
+cat > "$HOME/.local/share/applications/io.github.foldervault.FolderVault.desktop" <<EOF
 [Desktop Entry]
 Name=FolderVault
 Comment=FolderVault - encrypt, unlock, and lock folders with gocryptfs
@@ -71,36 +74,47 @@ configured=()
 
 # Nautilus (GNOME Files)
 install -d "$HOME/.local/share/nautilus-python/extensions"
-install -m 644 "$REPO_ROOT/file-managers/nautilus/foldervault.py" "$HOME/.local/share/nautilus-python/extensions/foldervault.py"
+install -m 644 "$REPO_ROOT/integrations/nautilus/foldervault.py" "$HOME/.local/share/nautilus-python/extensions/foldervault.py"
 configured+=("Nautilus")
 
 # Dolphin (KDE Plasma 6 and legacy Plasma 5)
 install -d "$HOME/.local/share/kio/servicemenus"
-sed "s|__BIN__|$BIN_PATH|g" "$REPO_ROOT/file-managers/dolphin/foldervault.desktop" > "$HOME/.local/share/kio/servicemenus/foldervault.desktop"
+"$PYTHON_BIN" - "$REPO_ROOT/integrations/dolphin/foldervault.desktop" "$HOME/.local/share/kio/servicemenus/foldervault.desktop" "$BIN_PATH" <<'PY'
+import sys
+from pathlib import Path
+src, dst, bin_path = map(Path, sys.argv[1:4])
+text = src.read_text(encoding='utf-8').replace('__BIN__', str(bin_path))
+dst.write_text(text, encoding='utf-8')
+PY
 chmod 755 "$HOME/.local/share/kio/servicemenus/foldervault.desktop"
 if [ -d "$HOME/.local/share/kservices5" ] || command -v dolphin >/dev/null 2>&1; then
     install -d "$HOME/.local/share/kservices5/ServiceMenus"
     install -m 755 "$HOME/.local/share/kio/servicemenus/foldervault.desktop" "$HOME/.local/share/kservices5/ServiceMenus/foldervault.desktop"
+fi
+if command -v kbuildsycoca6 >/dev/null 2>&1; then
+    kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+    kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
 fi
 configured+=("Dolphin")
 
 # Nemo (Cinnamon)
 if command -v nemo >/dev/null 2>&1 || [ -d "$HOME/.local/share/nemo-python" ]; then
     install -d "$HOME/.local/share/nemo-python/extensions"
-    install -m 644 "$REPO_ROOT/file-managers/nemo/foldervault.py" "$HOME/.local/share/nemo-python/extensions/foldervault.py"
+    install -m 644 "$REPO_ROOT/integrations/nemo/foldervault.py" "$HOME/.local/share/nemo-python/extensions/foldervault.py"
     configured+=("Nemo")
 fi
 
 # Caja (MATE)
 if command -v caja >/dev/null 2>&1 || [ -d "$HOME/.local/share/caja-python" ]; then
     install -d "$HOME/.local/share/caja-python/extensions"
-    install -m 644 "$REPO_ROOT/file-managers/caja/foldervault.py" "$HOME/.local/share/caja-python/extensions/foldervault.py"
+    install -m 644 "$REPO_ROOT/integrations/caja/foldervault.py" "$HOME/.local/share/caja-python/extensions/foldervault.py"
     configured+=("Caja")
 fi
 
 # Thunar (XFCE)
 if command -v thunar >/dev/null 2>&1 || [ -f "$HOME/.config/thunar/uca.xml" ]; then
-    "$PYTHON_BIN" "$REPO_ROOT/file-managers/thunar/install_action.py" "$BIN_PATH"
+    "$PYTHON_BIN" "$REPO_ROOT/integrations/thunar/install_action.py" "$BIN_PATH"
     configured+=("Thunar")
 fi
 

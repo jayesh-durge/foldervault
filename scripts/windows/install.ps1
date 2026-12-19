@@ -65,7 +65,7 @@ if (-not $Engine) {
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $SourcePkg = Join-Path $RepoRoot "foldervault"
-$SourceLauncher = Join-Path $RepoRoot "file-managers\windows-explorer\foldervault_launch.pyw"
+$SourceLauncher = Join-Path $RepoRoot "integrations\windows-explorer\foldervault_launch.pyw"
 $TargetPkg = Join-Path $InstallDir "foldervault"
 $LauncherPath = Join-Path $InstallDir "foldervault_launch.pyw"
 
@@ -74,6 +74,7 @@ if (Test-Path $TargetPkg) {
     Remove-Item -Path $TargetPkg -Recurse -Force
 }
 Copy-Item -Path $SourcePkg -Destination $TargetPkg -Recurse -Force
+Get-ChildItem -Path $TargetPkg -Directory -Filter "__pycache__" -Recurse -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
 Copy-Item -Path $SourceLauncher -Destination $LauncherPath -Force
 
 # Register per-user context menu on folders (no Administrator privileges required).
@@ -81,11 +82,11 @@ $CommandKey = Join-Path $RegKey "command"
 New-Item -Path $CommandKey -Force | Out-Null
 Set-ItemProperty -Path $RegKey -Name "(Default)" -Value "FolderVault (Encrypt / Lock / Unlock)"
 Set-ItemProperty -Path $RegKey -Name "Icon" -Value "shell32.dll,47"
-$Cmd = "`"$PythonW`" `"$LauncherPath`" toggle `"%V`""
+$Cmd = "`"$PythonW`" `"$LauncherPath`" toggle `"%1`""
 Set-ItemProperty -Path $CommandKey -Name "(Default)" -Value $Cmd
 
 Write-Host ""
 Write-Host "Installed FolderVault for Windows File Explorer."
 Write-Host "Right-click any folder -> FolderVault (Encrypt / Lock / Unlock)."
 Write-Host "(On Windows 11, click 'Show more options' or hold Shift while right-clicking.)"
-Write-Host "To uninstall, run: .\platforms\windows\install.ps1 -Uninstall"
+Write-Host "To uninstall, run: .\scripts\windows\install.ps1 -Uninstall"

@@ -15,7 +15,7 @@ class FolderVaultExtension(GObject.GObject, Caja.MenuProvider):
         if not args:
             return []
         files = args[-1]
-        if len(files) != 1 or not files[0].is_directory():
+        if not files or len(files) != 1 or not files[0].is_directory():
             return []
         location = files[0].get_location()
         path = location.get_path() if location else None

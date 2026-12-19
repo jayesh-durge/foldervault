@@ -40,6 +40,10 @@ has_python() {
     command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1
 }
 
+has_fusermount() {
+    command -v fusermount3 >/dev/null 2>&1 || command -v fusermount >/dev/null 2>&1
+}
+
 has_gui_toolkit() {
     local py
     py="$(command -v python3 || command -v python || true)"
@@ -98,7 +102,7 @@ add_pkg() {
 if ! command -v gocryptfs >/dev/null 2>&1; then
     add_pkg "gocryptfs"
 fi
-if ! command -v fusermount3 >/dev/null 2>&1; then
+if ! has_fusermount; then
     add_pkg "fuse3"
 fi
 if ! has_python; then
@@ -135,7 +139,7 @@ if command -v nemo >/dev/null 2>&1 && ! has_nemo_python; then
 fi
 if command -v caja >/dev/null 2>&1 && ! has_caja_python; then
     case "$PM" in
-        pacman)  add_pkg "caja-python" ;;
+        pacman)      add_pkg "caja-python" ;;
         apt-get|dnf) add_pkg "python3-caja" ;;
     esac
 fi
@@ -185,8 +189,9 @@ fi
 
 # Verify core requirements after install
 command -v gocryptfs >/dev/null 2>&1 || { echo "Error: gocryptfs is still missing after installation." >&2; exit 1; }
-command -v fusermount3 >/dev/null 2>&1 || { echo "Error: fusermount3 is still missing after installation." >&2; exit 1; }
+has_fusermount || { echo "Error: fusermount3/fusermount is still missing after installation." >&2; exit 1; }
 has_python || { echo "Error: Python 3 is still missing after installation." >&2; exit 1; }
+
 if ! has_gui_toolkit; then
     echo "GTK4 bindings unavailable; attempting Tkinter fallback..."
     case "$PM" in
