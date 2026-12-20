@@ -3,11 +3,39 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 
-command -v gocryptfs >/dev/null || { echo 'Install gocryptfs first (e.g., sudo pacman -S gocryptfs / sudo apt install gocryptfs)'; exit 1; }
+SKIP_DEPS=0
+DRY_RUN=0
+for arg in "$@"; do
+    case "$arg" in
+        --skip-deps) SKIP_DEPS=1 ;;
+        --dry-run)   DRY_RUN=1 ;;
+        -h|--help)
+            echo "Usage: install.sh [--skip-deps] [--dry-run]"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $arg" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [ "$SKIP_DEPS" -eq 0 ]; then
+    deps_args=()
+    [ "$DRY_RUN" -eq 1 ] && deps_args+=("--dry-run")
+    bash "$SCRIPT_DIR/install_deps.sh" "${deps_args[@]}"
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[dry-run] Would install FolderVault to $HOME/.local/lib/foldervault and configure detected file managers."
+    exit 0
+fi
+
+command -v gocryptfs >/dev/null || { echo 'gocryptfs is missing after dependency setup.'; exit 1; }
 PYTHON_BIN="$(command -v python3 || command -v python || true)"
 [ -n "$PYTHON_BIN" ] || { echo 'Python 3 is required.'; exit 1; }
 
-"$PYTHON_BIN" - <<'PY' || { echo 'Install GTK4 bindings (python-gobject gtk4) or Tkinter (python-tk / tk).'; exit 1; }
+"$PYTHON_BIN" - <<'PY' || { echo 'GTK4 bindings or Tkinter are required.'; exit 1; }
 try:
     import gi
     gi.require_version('Gtk', '4.0')
@@ -76,8 +104,21 @@ if command -v thunar >/dev/null 2>&1 || [ -f "$HOME/.config/thunar/uca.xml" ]; t
     configured+=("Thunar")
 fi
 
+# Ensure ~/.local/bin is on PATH for login shells if missing.
+case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *)
+        for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
+            if [ -f "$rc" ] && ! grep -q '\.local/bin' "$rc"; then
+                printf '\n# Added by FolderVault installer\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
+                printf 'Added ~/.local/bin to PATH in %s\n' "$rc"
+            fi
+        done
+        ;;
+esac
+
 printf '\nInstalled FolderVault for: %s\n' "${configured[*]}"
-printf 'Ensure ~/.local/bin is in PATH. Restart your file manager to load the menu:\n'
+printf 'Restart your file manager to load the menu:\n'
 printf '  Nautilus: nautilus -q\n'
 printf '  Dolphin:  reopen Dolphin\n'
 printf '  Nemo:     nemo -q\n'

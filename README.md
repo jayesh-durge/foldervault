@@ -19,8 +19,12 @@ file-managers/
   windows-explorer/
     foldervault_launch.pyw   # Windowless Windows File Explorer launcher
 platforms/
-  linux/install.sh           # Linux installer
-  windows/install.ps1        # Windows installer
+  linux/
+    install.sh               # Linux installer (auto-runs install_deps.sh)
+    install_deps.sh          # Linux dependency installer (pacman/apt/dnf/zypper/xbps/apk)
+  windows/
+    install.ps1              # Windows installer (auto-runs install_deps.ps1)
+    install_deps.ps1         # Windows dependency installer (winget/choco/scoop)
 ```
 
 ## Supported file managers
@@ -30,19 +34,17 @@ platforms/
 
 ## Install on Linux
 
-Dependencies (Arch Linux example — use your distro's equivalent packages):
+The installer automatically detects your package manager (`pacman`, `apt-get`, `dnf`, `zypper`, `xbps-install`, or `apk`), installs any missing dependencies (`gocryptfs`, `fuse3`, Python 3, GTK4 bindings or Tkinter fallback, and Python bindings for detected file managers), adds `~/.local/bin` to `PATH` if needed, and configures all supported file managers:
 
 ```bash
-sudo pacman -S gocryptfs fuse3 python python-gobject gtk4
-# Optional per file manager: nautilus-python / dolphin / nemo-python / caja-python / thunar
-```
-
-If GTK4 bindings are not installed, FolderVault automatically falls back to Tkinter (`tk` / `python3-tk`).
-
-```bash
-chmod +x platforms/linux/install.sh
+chmod +x platforms/linux/install.sh platforms/linux/install_deps.sh
 ./platforms/linux/install.sh
 ```
+
+Useful flags:
+- `./platforms/linux/install.sh --dry-run` — preview what dependencies would be installed without modifying the system.
+- `./platforms/linux/install.sh --skip-deps` — skip automatic dependency installation.
+- `./platforms/linux/install_deps.sh` — run dependency setup standalone.
 
 Then restart your file manager:
 
@@ -54,21 +56,17 @@ Then restart your file manager:
 
 ## Install on Windows (File Explorer)
 
-Requirements:
-- Python 3 (with Tkinter, included by default)
-- [cppcryptfs](https://github.com/bailey27/cppcryptfs) (`cppcryptfsctl.exe` on `PATH`) with Dokany or WinFsp
-
-In PowerShell from this repository root (no Administrator rights required):
+The installer automatically invokes `install_deps.ps1`, which uses `winget` (or `choco` / `scoop`) to install any missing dependencies (**Python 3** with Tkinter, **Dokany**, and **cppcryptfs**), adds `cppcryptfs` to your user `PATH`, and registers the right-click menu in File Explorer:
 
 ```powershell
 .\platforms\windows\install.ps1
 ```
 
-To remove the context menu and installed files:
-
-```powershell
-.\platforms\windows\install.ps1 -Uninstall
-```
+Useful flags:
+- `.\platforms\windows\install.ps1 -DryRun` — preview dependency commands without making changes.
+- `.\platforms\windows\install.ps1 -SkipDeps` — skip automatic dependency installation.
+- `.\platforms\windows\install.ps1 -Uninstall` — remove the context menu and installed files.
+- `.\platforms\windows\install_deps.ps1` — run dependency setup standalone.
 
 Right-click any folder and choose **FolderVault (Encrypt / Lock / Unlock)** (on Windows 11, open **Show more options** or hold **Shift** while right-clicking).
 

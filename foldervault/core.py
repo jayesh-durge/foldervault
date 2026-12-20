@@ -33,14 +33,20 @@ def _find_engine() -> str:
             found = shutil.which(candidate)
             if found:
                 return found
+        for base in (os.environ.get('ProgramFiles'), os.environ.get('ProgramFiles(x86)'),
+                     os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Programs')):
+            if base:
+                p = Path(base) / 'cppcryptfs' / 'cppcryptfsctl.exe'
+                if p.is_file():
+                    return str(p)
         raise VaultError(
             'cppcryptfsctl is not installed or not in PATH. '
-            'Install cppcryptfs (gocryptfs-compatible engine for Windows) and Dokany/WinFsp.'
+            'Run platforms\\windows\\install_deps.ps1 to install cppcryptfs and Dokany.'
         )
     found = shutil.which('gocryptfs')
     if found:
         return found
-    raise VaultError('gocryptfs is not installed. Install it using your package manager (e.g., sudo pacman -S gocryptfs).')
+    raise VaultError('gocryptfs is not installed. Run platforms/linux/install_deps.sh to install dependencies.')
 
 def _run_cppcryptfsctl(args, *, password=None, check=True):
     cmd = [_find_engine(), *args]
