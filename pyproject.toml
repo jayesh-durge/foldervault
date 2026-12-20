@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "foldervault"
+version = "0.2.0"
+description = "Cross-platform in-place folder encryption with file-manager integration"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE" }
+
+[project.scripts]
+foldervault = "foldervault.app:main"
+
+[tool.setuptools.packages.find]
+include = ["foldervault*"]

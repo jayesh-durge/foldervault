@@ -1,0 +1,313 @@
+"""OS-specific encryption engine backends for FolderVault.
+
+Supported engines:
+  - Linux / POSIX: gocryptfs + fusermount3 (or fusermount fallback)
+  - Windows:       cppcryptfsctl.exe (with automatic cppcryptfs.exe --tray startup)
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import subprocess
+import time
+from pathlib import Path
+
+IS_WINDOWS = os.name == 'nt'
+_FILE_ATTRIBUTE_HIDDEN = 0x02
+
+
+class VaultError(RuntimeError):
+    """Raised when a vault operation cannot complete safely."""
+
+
+def set_hidden(path: Path) -> None:
+    """Mark a file or folder hidden on Windows File Explorer (no-op on POSIX)."""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        attrs = kernel32.GetFileAttributesW(str(path))
+        if attrs != -1 and not (attrs & _FILE_ATTRIBUTE_HIDDEN):
+            kernel32.SetFileAttributesW(str(path), attrs | _FILE_ATTRIBUTE_HIDDEN)
+    except Exception:
+        pass
+
+
+def windows_norm(path_str: str) -> str:
+    return os.path.normcase(os.path.normpath(path_str)).rstrip('\\/')
+
+
+def _cppcryptfs_candidates() -> list[Path]:
+    paths: list[Path] = []
+    for base in (
+        os.environ.get('ProgramFiles'),
+        os.environ.get('ProgramFiles(x86)'),
+        os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Programs'),
+    ):
+        if base:
+            paths.append(Path(base) / 'cppcryptfs' / 'cppcryptfsctl.exe')
+    return paths
+
+
+def find_engine() -> str:
+    """Locate the platform encryption CLI binary."""
+    if IS_WINDOWS:
+        for candidate in ('cppcryptfsctl.exe', 'cppcryptfsctl'):
+            found = shutil.which(candidate)
+            if found:
+                return found
+        for p in _cppcryptfs_candidates():
+            if p.is_file():
+                return str(p)
+        raise VaultError(
+            'cppcryptfsctl.exe is not installed or not in PATH. '
+            'Run scripts\\windows\\install_deps.ps1 to install cppcryptfs and Dokany.'
+        )
+    found = shutil.which('gocryptfs')
+    if found:
+        return found
+    raise VaultError(
+        'gocryptfs is not installed. Run scripts/linux/install_deps.sh to install dependencies.'
+    )
+
+
+def _find_cppcryptfs_gui() -> str | None:
+    ctl = find_engine()
+    sibling = Path(ctl).with_name('cppcryptfs.exe')
+    if sibling.is_file():
+        return str(sibling)
+    found = shutil.which('cppcryptfs.exe') or shutil.which('cppcryptfs')
+    return found
+
+
+def _start_cppcryptfs_daemon() -> bool:
+    """Start cppcryptfs.exe in the system tray if it is not already running."""
+    gui = _find_cppcryptfs_gui()
+    if not gui:
+        return False
+    kwargs: dict = {
+        'stdin': subprocess.DEVNULL,
+        'stdout': subprocess.DEVNULL,
+        'stderr': subprocess.DEVNULL,
+    }
+    if IS_WINDOWS:
+        kwargs['creationflags'] = (
+            getattr(subprocess, 'DETACHED_PROCESS', 0)
+            | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+            | getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        )
+    try:
+        subprocess.Popen([gui, '--tray'], **kwargs)
+    except OSError:
+        return False
+    return True
+
+
+def _run_cppcryptfsctl(args, *, password: str | None = None, check: bool = True, _retried: bool = False):
+    cmd = [find_engine(), *args]
+    kwargs: dict = {'text': True, 'stdout': subprocess.PIPE, 'stderr': subprocess.PIPE}
+    if IS_WINDOWS:
+        kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+    stdin_data = f'{password}\n' if password is not None else None
+    if stdin_data is not None:
+        p = subprocess.run(cmd, input=stdin_data, **kwargs)
+    else:
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, **kwargs)
+
+    # Exit code 2 means cppcryptfsctl could not reach the running cppcryptfs.exe named pipe.
+    if p.returncode == 2 and not _retried and IS_WINDOWS:
+        if _start_cppcryptfs_daemon():
+            for delay in (0.3, 0.5, 0.8, 1.2):
+                time.sleep(delay)
+                probe = _run_cppcryptfsctl(args, password=password, check=False, _retried=True)
+                if probe.returncode != 2:
+                    if check and probe.returncode:
+                        raise VaultError((probe.stderr or probe.stdout or 'cppcryptfsctl failed').strip())
+                    return probe
+
+    if check and p.returncode:
+        raise VaultError((p.stderr or p.stdout or 'cppcryptfsctl failed').strip())
+    return p
+
+
+def _find_fusermount() -> str:
+    for candidate in ('fusermount3', 'fusermount'):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    return 'fusermount3'
+
+
+def run_with_pass(args: list[str], password: str):
+    """Run gocryptfs supplying the password over an inherited pipe fd (never argv/env)."""
+    r, w = os.pipe()
+    try:
+        os.write(w, password.encode('utf-8') + b'\n')
+        os.close(w)
+        w = -1
+        cmd = [args[0], '-passfile', f'/proc/self/fd/{r}', *args[1:]]
+        p = subprocess.run(
+            cmd,
+            pass_fds=(r,),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    finally:
+        if w >= 0:
+            os.close(w)
+        os.close(r)
+    if p.returncode:
+        raise VaultError((p.stderr or p.stdout or 'gocryptfs failed').strip())
+    return p
+
+
+def engine_init(cipher: Path, password: str) -> None:
+    if IS_WINDOWS:
+        _run_cppcryptfsctl(['--init=' + str(cipher)], password=password)
+    else:
+        run_with_pass([find_engine(), '-init', str(cipher)], password)
+
+
+def engine_mount(cipher: Path, plain: Path, password: str) -> None:
+    if IS_WINDOWS:
+        _run_cppcryptfsctl(['--mount=' + str(cipher), '--drive=' + str(plain)], password=password)
+    else:
+        run_with_pass([find_engine(), str(cipher), str(plain)], password)
+
+
+def engine_unmount(plain: Path, *, check: bool = True, retries: int = 5):
+    """Unmount a vault, flushing and retrying briefly for transient file-manager handles."""
+    if not IS_WINDOWS:
+        # Never hold our own working directory inside the mountpoint while unmounting.
+        try:
+            cwd = Path.cwd().resolve()
+            target_resolved = plain.resolve()
+            if cwd == target_resolved or target_resolved in cwd.parents:
+                os.chdir(str(plain.parent))
+        except OSError:
+            try:
+                os.chdir(str(plain.parent))
+            except OSError:
+                pass
+
+    attempts = max(1, retries) if check else 1
+    delays = (0.15, 0.25, 0.4, 0.6, 0.8)
+    last = None
+    for attempt in range(attempts):
+        if IS_WINDOWS:
+            p = _run_cppcryptfsctl(['--unmount=' + str(plain)], check=False)
+        else:
+            fm = _find_fusermount()
+            p = subprocess.run(
+                [fm, '-u', str(plain)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        last = p
+        if p.returncode == 0 or not is_mountpoint(plain):
+            return p
+        if attempt < attempts - 1:
+            time.sleep(delays[min(attempt, len(delays) - 1)])
+
+    if check and last is not None and last.returncode:
+        msg = (last.stderr or last.stdout or '').strip()
+        if not msg:
+            msg = 'Could not unmount. Close files using this folder and try again.'
+        raise VaultError(msg)
+    return last
+
+
+def engine_sync(path: Path) -> None:
+    if IS_WINDOWS:
+        return
+    sync_bin = shutil.which('sync')
+    if not sync_bin:
+        return
+    subprocess.run(
+        [sync_bin, '-f', str(path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _decode_mountinfo_path(raw: str) -> str:
+    return (
+        raw.replace('\\040', ' ')
+        .replace('\\011', '\t')
+        .replace('\\012', '\n')
+        .replace('\\134', '\\')
+    )
+
+
+def _linux_mountinfo_contains(path: Path) -> bool:
+    mountinfo = Path('/proc/self/mountinfo')
+    if not mountinfo.is_file():
+        return False
+    targets = {os.path.normpath(str(path.absolute()))}
+    try:
+        targets.add(os.path.normpath(os.path.realpath(path)))
+    except OSError:
+        pass
+    try:
+        for line in mountinfo.read_text(encoding='utf-8', errors='replace').splitlines():
+            parts = line.split(' ')
+            if len(parts) > 4:
+                mp = _decode_mountinfo_path(parts[4])
+                if mp in targets:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def is_mountpoint(path: Path) -> bool:
+    """Return True if `path` is currently mounted (including stale FUSE mounts)."""
+    try:
+        if os.path.ismount(path):
+            return True
+    except OSError:
+        pass
+    if IS_WINDOWS:
+        try:
+            target = windows_norm(str(path.absolute()))
+            p = _run_cppcryptfsctl(['--list'], check=False)
+            if p.returncode == 0:
+                for line in (p.stdout or '').splitlines():
+                    if target and target in windows_norm(line):
+                        return True
+        except Exception:
+            pass
+        return False
+    return _linux_mountinfo_contains(path)
+
+
+def rename_with_retry(src: Path, dst: Path, retries: int = 4) -> None:
+    """Rename a path, retrying briefly on transient Windows/file-manager locks."""
+    for attempt in range(retries):
+        try:
+            os.rename(src, dst)
+            return
+        except PermissionError:
+            if not IS_WINDOWS or attempt == retries - 1:
+                raise
+            time.sleep(0.2 * (attempt + 1))
+
+
+def rmtree_force(path: Path) -> None:
+    """Remove a directory tree, clearing read-only bits on Windows if needed."""
+    def _on_error(func, target, _exc):
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            func(target)
+        except OSError:
+            pass
+
+    if path.exists():
+        shutil.rmtree(path, onerror=_on_error)
