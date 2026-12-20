@@ -173,10 +173,16 @@ class TestVaultLifecycle(unittest.TestCase):
         self._run_lifecycle('windows')
 
     def test_file_uri_normalization(self) -> None:
-        p = core.normalize_input_path('file:///tmp/My%20Folder')
-        self.assertEqual(str(p), '/tmp/My Folder')
-        p_uni = core.normalize_input_path('file:///tmp/caf%C3%A9%20%24vault')
-        self.assertEqual(str(p_uni), '/tmp/café $vault')
+        if os.name == 'nt':
+            p = core.normalize_input_path('file:///C:/Users/My%20Folder')
+            self.assertEqual(str(p), 'C:\\Users\\My Folder')
+            p_uni = core.normalize_input_path('file:///C:/Users/caf%C3%A9%20%24vault')
+            self.assertEqual(str(p_uni), 'C:\\Users\\café $vault')
+        else:
+            p = core.normalize_input_path('file:///tmp/My%20Folder')
+            self.assertEqual(str(p), '/tmp/My Folder')
+            p_uni = core.normalize_input_path('file:///tmp/caf%C3%A9%20%24vault')
+            self.assertEqual(str(p_uni), '/tmp/café $vault')
 
     def test_windows_drive_root_trailing_quote_and_root_guard(self) -> None:
         from pathlib import PureWindowsPath
@@ -365,6 +371,7 @@ class TestUnmountAndWindowsBackend(unittest.TestCase):
             start_mock.assert_called_once()
             self.assertEqual(len(calls), 2)
 
+    @unittest.skipIf(os.name == 'nt', 'Linux /proc/self/mountinfo only')
     def test_linux_mountinfo_decoding(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             target = Path(td) / 'My Folder'
