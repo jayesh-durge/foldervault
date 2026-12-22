@@ -1,13 +1,170 @@
 param(
     [switch]$Uninstall,
     [switch]$SkipDeps,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Verify
 )
 
 $ErrorActionPreference = "Stop"
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "FolderVault"
 $RegKey = "HKCU:\Software\Classes\Directory\shell\FolderVault"
+
+function Find-PythonGui {
+    $pw = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
+    if ($pw) { return $pw }
+    $py = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
+    if (-not $py) { $py = (Get-Command python -ErrorAction SilentlyContinue).Source }
+    if ($py) {
+        $candidate = Join-Path (Split-Path $py) "pythonw.exe"
+        if (Test-Path $candidate) { return $candidate }
+        return $py
+    }
+    return $null
+}
+
+function Find-PythonCli {
+    $py = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
+    if (-not $py) { $py = (Get-Command python -ErrorAction SilentlyContinue).Source }
+    return $py
+}
+
+function Find-CppcryptfsCtlLocal {
+    $cmd = Get-Command cppcryptfsctl.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $candidates = @(
+        (Join-Path $env:ProgramFiles "cppcryptfs\cppcryptfsctl.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "cppcryptfs\cppcryptfsctl.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\cppcryptfs\cppcryptfsctl.exe")
+    )
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path $c)) { return $c }
+    }
+    return $null
+}
+
+function Test-DokanyLocal {
+    $sys32 = Join-Path $env:SystemRoot "System32"
+    if ((Test-Path (Join-Path $sys32 "dokan2.dll")) -or (Test-Path (Join-Path $sys32 "dokan1.dll"))) {
+        return $true
+    }
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if ($base -and (Test-Path (Join-Path $base "Dokan"))) { return $true }
+    }
+    return $false
+}
+
+function Invoke-Verify {
+    $stats = @{ passed = 0; warned = 0; failed = 0 }
+
+    function Write-Pass([string]$Msg) { Write-Host "  [PASS] $Msg"; $stats.passed++ }
+    function Write-Warn([string]$Msg) { Write-Host "  [WARN] $Msg"; $stats.warned++ }
+    function Write-Fail([string]$Msg) { Write-Host "  [FAIL] $Msg"; $stats.failed++ }
+
+    Write-Host ""
+    Write-Host "Verifying FolderVault Windows installation..."
+
+    # Python runtime and Tkinter GUI
+    $pyCli = Find-PythonCli
+    $pyGui = Find-PythonGui
+    if ($pyGui) {
+        Write-Pass "Python GUI runner found ($pyGui)"
+    } else {
+        Write-Fail "Python 3 not found in PATH"
+    }
+
+    if ($pyCli) {
+        & $pyCli -c "import tkinter" 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Pass "Tkinter GUI toolkit available"
+        } else {
+            Write-Fail "Tkinter is unavailable in $pyCli"
+        }
+    }
+
+    # Installed package & launcher
+    $launcher = Join-Path $InstallDir "foldervault_launch.pyw"
+    if (Test-Path $launcher) {
+        Write-Pass "Windowless launcher installed ($launcher)"
+    } else {
+        Write-Fail "Windowless launcher missing ($launcher)"
+    }
+
+    $requiredFiles = @(
+        "foldervault\__init__.py",
+        "foldervault\__main__.py",
+        "foldervault\app.py",
+        "foldervault\backends.py",
+        "foldervault\core.py",
+        "foldervault\menu.py",
+        "foldervault\ui\tk_ui.py"
+    )
+    $missing = @()
+    foreach ($rel in $requiredFiles) {
+        if (-not (Test-Path (Join-Path $InstallDir $rel))) { $missing += $rel }
+    }
+    if ($missing.Count -eq 0) {
+        Write-Pass "Core package files present ($InstallDir\foldervault)"
+    } else {
+        Write-Fail "Missing package files: $($missing -join ', ')"
+    }
+
+    # Verify CLI runs from installed package
+    if ($pyCli -and (Test-Path (Join-Path $InstallDir "foldervault\__main__.py"))) {
+        $oldPyPath = $env:PYTHONPATH
+        try {
+            $env:PYTHONPATH = $InstallDir
+            & $pyCli -B -m foldervault --help | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                Write-Pass "Installed CLI runs cleanly (python -m foldervault --help)"
+            } else {
+                Write-Fail "Installed CLI failed (exit code $LASTEXITCODE)"
+            }
+        } finally {
+            $env:PYTHONPATH = $oldPyPath
+        }
+    }
+
+    # Explorer context menu registry keys
+    $cmdKey = Join-Path $RegKey "command"
+    if ((Test-Path $RegKey) -and (Test-Path $cmdKey)) {
+        $cmdVal = (Get-ItemProperty -Path $cmdKey -Name "(Default)")."(Default)"
+        if ($cmdVal -and ($cmdVal -like "*foldervault_launch.pyw*")) {
+            Write-Pass "Explorer context menu registered ($RegKey)"
+        } else {
+            Write-Fail "Explorer context menu command looks invalid: $cmdVal"
+        }
+    } else {
+        Write-Fail "Explorer context menu registry key missing ($RegKey)"
+    }
+
+    # External Windows encryption dependencies (warnings so CI without Dokany still verifies install cleanly)
+    if (Test-DokanyLocal) {
+        Write-Pass "Dokany driver/library detected"
+    } else {
+        Write-Warn "Dokany not detected yet (run scripts\windows\install_deps.ps1 and reboot if just installed)"
+    }
+
+    $ctl = Find-CppcryptfsCtlLocal
+    if ($ctl) {
+        Write-Pass "cppcryptfsctl.exe found ($ctl)"
+        $guiExe = Join-Path (Split-Path $ctl -Parent) "cppcryptfs.exe"
+        if (Test-Path $guiExe) {
+            Write-Pass "cppcryptfs.exe found ($guiExe)"
+        } else {
+            Write-Warn "cppcryptfs.exe not found next to cppcryptfsctl.exe"
+        }
+    } else {
+        Write-Warn "cppcryptfsctl.exe not found yet (run scripts\windows\install_deps.ps1)"
+    }
+
+    Write-Host "Summary: $($stats.passed) passed, $($stats.warned) warnings, $($stats.failed) failed"
+    return ($stats.failed -eq 0)
+}
+
+if ($Verify) {
+    if (Invoke-Verify) { exit 0 } else { exit 1 }
+}
 
 if ($Uninstall) {
     if (Test-Path $RegKey) {
@@ -38,29 +195,14 @@ if ($DryRun) {
     exit 0
 }
 
-$PythonW = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
+$PythonW = Find-PythonGui
 if (-not $PythonW) {
-    $Python = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
-    if (-not $Python) {
-        $Python = (Get-Command python -ErrorAction SilentlyContinue).Source
-    }
-    if (-not $Python) {
-        Write-Error "Python 3 is required and could not be found after dependency setup."
-    }
-    $Candidate = Join-Path (Split-Path $Python) "pythonw.exe"
-    $PythonW = if (Test-Path $Candidate) { $Candidate } else { $Python }
+    Write-Error "Python 3 is required and could not be found after dependency setup."
 }
 
-$Engine = Get-Command cppcryptfsctl.exe -ErrorAction SilentlyContinue
+$Engine = Find-CppcryptfsCtlLocal
 if (-not $Engine) {
-    $DefaultCtl = @(
-        (Join-Path $env:ProgramFiles "cppcryptfs\cppcryptfsctl.exe"),
-        (Join-Path ${env:ProgramFiles(x86)} "cppcryptfs\cppcryptfsctl.exe"),
-        (Join-Path $env:LOCALAPPDATA "Programs\cppcryptfs\cppcryptfsctl.exe")
-    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-    if (-not $DefaultCtl) {
-        Write-Warning "cppcryptfsctl.exe was not found yet. Restart Windows if Dokany/cppcryptfs was just installed."
-    }
+    Write-Warning "cppcryptfsctl.exe was not found yet. Restart Windows if Dokany/cppcryptfs was just installed."
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -90,3 +232,7 @@ Write-Host "Installed FolderVault for Windows File Explorer."
 Write-Host "Right-click any folder -> FolderVault (Encrypt / Lock / Unlock)."
 Write-Host "(On Windows 11, click 'Show more options' or hold Shift while right-clicking.)"
 Write-Host "To uninstall, run: .\scripts\windows\install.ps1 -Uninstall"
+
+if (-not (Invoke-Verify)) {
+    exit 1
+}

@@ -5,12 +5,14 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 
 SKIP_DEPS=0
 DRY_RUN=0
+VERIFY_ONLY=0
 for arg in "$@"; do
     case "$arg" in
         --skip-deps) SKIP_DEPS=1 ;;
         --dry-run)   DRY_RUN=1 ;;
+        --verify)    VERIFY_ONLY=1 ;;
         -h|--help)
-            echo "Usage: install.sh [--skip-deps] [--dry-run]"
+            echo "Usage: install.sh [--skip-deps] [--dry-run] [--verify]"
             exit 0
             ;;
         *)
@@ -19,6 +21,159 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+verify_install() {
+    local passed=0
+    local warned=0
+    local failed=0
+    local py_bin
+    py_bin="$(command -v python3 || command -v python || true)"
+    local bin_path="$HOME/.local/bin/foldervault"
+    local lib_dir="$HOME/.local/lib/foldervault"
+
+    pass() { printf '  [PASS] %s\n' "$1"; passed=$((passed + 1)); }
+    warn() { printf '  [WARN] %s\n' "$1"; warned=$((warned + 1)); }
+    fail() { printf '  [FAIL] %s\n' "$1"; failed=$((failed + 1)); }
+
+    printf '\nVerifying FolderVault Linux installation...\n'
+
+    # Core runtime dependencies
+    if command -v gocryptfs >/dev/null 2>&1; then
+        pass "gocryptfs found ($(command -v gocryptfs))"
+    else
+        fail "gocryptfs not found in PATH"
+    fi
+
+    if command -v fusermount3 >/dev/null 2>&1; then
+        pass "fusermount3 found ($(command -v fusermount3))"
+    elif command -v fusermount >/dev/null 2>&1; then
+        pass "fusermount found ($(command -v fusermount))"
+    else
+        fail "Neither fusermount3 nor fusermount found in PATH"
+    fi
+
+    if [ -n "$py_bin" ]; then
+        pass "Python found ($py_bin)"
+        if "$py_bin" - <<'PY' >/dev/null 2>&1
+import gi
+gi.require_version('Gtk', '4.0')
+PY
+        then
+            pass "GUI toolkit available (GTK4)"
+        elif "$py_bin" -c 'import tkinter' >/dev/null 2>&1; then
+            pass "GUI toolkit available (Tkinter fallback)"
+        else
+            fail "No GUI toolkit found (need GTK4 bindings or Tkinter)"
+        fi
+    else
+        fail "Python 3 not found in PATH"
+    fi
+
+    if [ -e /dev/fuse ]; then
+        pass "/dev/fuse is present"
+    else
+        warn "/dev/fuse not found (normal in unprivileged containers; required to mount vaults)"
+    fi
+
+    # Installed executable and package
+    if [ -x "$bin_path" ]; then
+        pass "Launcher executable installed ($bin_path)"
+        if "$bin_path" --help >/dev/null 2>&1; then
+            pass "CLI runs cleanly ($bin_path --help)"
+        else
+            fail "CLI failed ($bin_path --help)"
+        fi
+    else
+        fail "Launcher missing or not executable ($bin_path)"
+    fi
+
+    local missing_pkg=()
+    for rel in __init__.py __main__.py app.py backends.py core.py menu.py ui/gtk_ui.py ui/tk_ui.py; do
+        [ -f "$lib_dir/$rel" ] || missing_pkg+=("$rel")
+    done
+    if [ "${#missing_pkg[@]}" -eq 0 ]; then
+        pass "Core package files present ($lib_dir)"
+    else
+        fail "Missing package files in $lib_dir: ${missing_pkg[*]}"
+    fi
+
+    # Desktop entry
+    local desktop_file="$HOME/.local/share/applications/io.github.foldervault.FolderVault.desktop"
+    if [ -f "$desktop_file" ]; then
+        pass "Desktop entry installed ($desktop_file)"
+        if command -v desktop-file-validate >/dev/null 2>&1; then
+            if desktop-file-validate "$desktop_file" >/dev/null 2>&1; then
+                pass "Desktop entry passed desktop-file-validate"
+            else
+                warn "Desktop entry reported validation issues (run desktop-file-validate $desktop_file)"
+            fi
+        fi
+    else
+        fail "Desktop entry missing ($desktop_file)"
+    fi
+
+    # File-manager integrations
+    if [ -f "$HOME/.local/share/nautilus-python/extensions/foldervault.py" ]; then
+        pass "Nautilus extension installed"
+    else
+        fail "Nautilus extension missing"
+    fi
+
+    local dolphin_file="$HOME/.local/share/kio/servicemenus/foldervault.desktop"
+    if [ -f "$dolphin_file" ]; then
+        pass "Dolphin Plasma 6 service menu installed"
+        if grep -q '__BIN__' "$dolphin_file"; then
+            fail "Dolphin service menu contains unsubstituted __BIN__ placeholder"
+        fi
+    else
+        fail "Dolphin Plasma 6 service menu missing"
+    fi
+
+    if [ -d "$HOME/.local/share/kservices5" ] || command -v dolphin >/dev/null 2>&1; then
+        if [ -f "$HOME/.local/share/kservices5/ServiceMenus/foldervault.desktop" ]; then
+            pass "Dolphin Plasma 5 service menu installed"
+        else
+            fail "Dolphin Plasma 5 service menu missing"
+        fi
+    fi
+
+    if command -v nemo >/dev/null 2>&1 || [ -d "$HOME/.local/share/nemo-python" ]; then
+        if [ -f "$HOME/.local/share/nemo-python/extensions/foldervault.py" ]; then
+            pass "Nemo extension installed"
+        else
+            fail "Nemo extension missing"
+        fi
+    fi
+
+    if command -v caja >/dev/null 2>&1 || [ -d "$HOME/.local/share/caja-python" ]; then
+        if [ -f "$HOME/.local/share/caja-python/extensions/foldervault.py" ]; then
+            pass "Caja extension installed"
+        else
+            fail "Caja extension missing"
+        fi
+    fi
+
+    if command -v thunar >/dev/null 2>&1 || [ -f "$HOME/.config/thunar/uca.xml" ]; then
+        if [ -f "$HOME/.config/thunar/uca.xml" ] && grep -q 'foldervault-toggle' "$HOME/.config/thunar/uca.xml"; then
+            pass "Thunar custom action registered"
+        else
+            fail "Thunar custom action missing in ~/.config/thunar/uca.xml"
+        fi
+    fi
+
+    case ":$PATH:" in
+        *":$HOME/.local/bin:"*) pass "~/.local/bin is in current PATH" ;;
+        *) warn "~/.local/bin is not in current PATH (open a new shell or reload your shell profile)" ;;
+    esac
+
+    printf 'Summary: %d passed, %d warnings, %d failed\n' "$passed" "$warned" "$failed"
+    [ "$failed" -eq 0 ]
+}
+
+if [ "$VERIFY_ONLY" -eq 1 ]; then
+    verify_install
+    exit $?
+fi
 
 if [ "$SKIP_DEPS" -eq 0 ]; then
     deps_args=()
@@ -138,3 +293,5 @@ printf '  Dolphin:  reopen Dolphin\n'
 printf '  Nemo:     nemo -q\n'
 printf '  Caja:     caja -q\n'
 printf '  Thunar:   thunar -q\n'
+
+verify_install

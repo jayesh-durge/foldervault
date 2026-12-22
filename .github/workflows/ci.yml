@@ -1,0 +1,148 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit-tests:
+    name: Unit tests & static checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install validation tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y desktop-file-utils libxml2-utils
+
+      - name: Syntax-check Linux shell scripts
+        run: bash -n scripts/linux/install.sh scripts/linux/install_deps.sh
+
+      - name: Run unit test suite
+        run: python3 -B -m unittest discover -s tests -v
+
+      - name: Check CLI help
+        run: python3 -B -m foldervault --help
+
+  linux-clean-install:
+    name: Clean install (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Arch Linux
+            image: archlinux:latest
+            prep: "pacman -Sy --noconfirm && pacman -S --needed --noconfirm bash coreutils grep"
+          - name: Ubuntu 24.04
+            image: ubuntu:24.04
+            prep: "true"
+          - name: Fedora
+            image: fedora:latest
+            prep: "true"
+          - name: openSUSE Tumbleweed
+            image: opensuse/tumbleweed:latest
+            prep: "true"
+          - name: Alpine
+            image: alpine:latest
+            prep: "apk add --no-cache bash coreutils grep"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run one-command install and verify inside clean container
+        env:
+          IMAGE: ${{ matrix.image }}
+          PREP: ${{ matrix.prep }}
+        run: |
+          docker run --rm \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -v "$GITHUB_WORKSPACE:/repo" \
+            -w /repo \
+            "$IMAGE" \
+            sh -c '
+              set -eu
+              eval "$PREP"
+              bash ./scripts/linux/install.sh
+              bash ./scripts/linux/install.sh --verify
+              "$HOME/.local/bin/foldervault" --help
+              if command -v python3 >/dev/null 2>&1; then
+                python3 -B -m unittest discover -s tests -v
+              else
+                python -B -m unittest discover -s tests -v
+              fi
+            '
+
+  windows-verify:
+    name: Windows install, verify & tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Parse PowerShell scripts for syntax errors
+        shell: pwsh
+        run: |
+          foreach ($file in @("scripts/windows/install_deps.ps1", "scripts/windows/install.ps1")) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.Message }
+              exit 1
+            }
+            Write-Host "Parsed cleanly: $file"
+          }
+
+      - name: Dry-run Windows installer
+        shell: pwsh
+        run: .\scripts\windows\install.ps1 -DryRun
+
+      - name: Install Windows Explorer integration (without external drivers)
+        shell: pwsh
+        run: .\scripts\windows\install.ps1 -SkipDeps
+
+      - name: Verify installed Windows files and registry entry
+        shell: pwsh
+        run: |
+          .\scripts\windows\install.ps1 -Verify
+          $installDir = Join-Path $env:LOCALAPPDATA "FolderVault"
+          $regCmd = "HKCU:\Software\Classes\Directory\shell\FolderVault\command"
+          if (-not (Test-Path (Join-Path $installDir "foldervault_launch.pyw"))) {
+            throw "Launcher missing after install"
+          }
+          if (-not (Test-Path $regCmd)) {
+            throw "Registry command key missing after install"
+          }
+          $cmdVal = (Get-ItemProperty -Path $regCmd -Name "(Default)")."(Default)"
+          Write-Host "Registered command: $cmdVal"
+
+      - name: Run unit test suite on Windows
+        shell: pwsh
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Uninstall and confirm clean removal
+        shell: pwsh
+        run: |
+          .\scripts\windows\install.ps1 -Uninstall
+          $installDir = Join-Path $env:LOCALAPPDATA "FolderVault"
+          $regKey = "HKCU:\Software\Classes\Directory\shell\FolderVault"
+          if (Test-Path $installDir) { throw "Install directory was not removed" }
+          if (Test-Path $regKey) { throw "Registry key was not removed" }
+          & pwsh -NoProfile -File scripts/windows/install.ps1 -Verify
+          if ($LASTEXITCODE -eq 0) { throw "-Verify should fail after uninstall" }
+          $global:LASTEXITCODE = 0
+          Write-Host "Uninstall and negative -Verify check passed."
