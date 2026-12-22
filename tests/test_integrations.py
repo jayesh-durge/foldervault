@@ -197,7 +197,7 @@ class TestPythonFileManagerExtensions(unittest.TestCase):
                 mock.patch.object(Path, 'home', return_value=home),
                 mock.patch.object(menu.subprocess, 'Popen') as popen_mock,
             ):
-                menu.launch_action('toggle', f'file://{str(target).replace(" ", "%20")}')
+                menu.launch_action('toggle', target.as_uri())
                 popen_mock.assert_called_once()
                 args, kwargs = popen_mock.call_args
                 self.assertEqual(args[0], [str(exe), 'toggle', str(target)])
@@ -241,6 +241,7 @@ class TestDolphinAndThunarAndWindows(unittest.TestCase):
             )
             env = os.environ.copy()
             env['HOME'] = fake_home
+            env['USERPROFILE'] = fake_home
             bin_with_spaces = '/home/test user/.local/bin/foldervault'
             for _ in range(3):
                 subprocess.run(
@@ -303,6 +304,7 @@ class TestDolphinAndThunarAndWindows(unittest.TestCase):
 
 
 class TestInstallers(unittest.TestCase):
+    @unittest.skipIf(os.name == 'nt', 'Linux bash installer tests run on Linux')
     def test_linux_installer_all_file_managers_and_desktop_validate(self) -> None:
         subprocess.run(
             ['bash', '-n', str(REPO_ROOT / 'scripts/linux/install.sh'), str(REPO_ROOT / 'scripts/linux/install_deps.sh')],
@@ -315,8 +317,8 @@ class TestInstallers(unittest.TestCase):
             (fake_home / '.profile').write_text('# existing\n', encoding='utf-8')
             fake_bin = Path(td) / 'fakebin'
             fake_bin.mkdir()
-            for fm in ('dolphin', 'nemo', 'caja', 'thunar'):
-                stub = fake_bin / fm
+            for tool in ('gocryptfs', 'fusermount3', 'dolphin', 'nemo', 'caja', 'thunar'):
+                stub = fake_bin / tool
                 stub.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
                 stub.chmod(0o755)
 
@@ -328,8 +330,8 @@ class TestInstallers(unittest.TestCase):
                 env=env,
                 text=True,
                 capture_output=True,
-                check=True,
             )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             for fm in ('Nautilus', 'Dolphin', 'Nemo', 'Caja', 'Thunar'):
                 self.assertIn(fm, res.stdout)
 
@@ -392,6 +394,7 @@ class TestInstallers(unittest.TestCase):
             self.assertNotEqual(verify_fail.returncode, 0)
             self.assertIn('[FAIL] Nautilus extension missing', verify_fail.stdout)
 
+    @unittest.skipIf(os.name == 'nt', 'Linux bash installer tests run on Linux')
     def test_linux_install_deps_all_package_managers(self) -> None:
         pm_expected = {
             'pacman': ('gocryptfs', 'fuse3', 'python', 'python-gobject', 'gtk4', 'nautilus-python'),

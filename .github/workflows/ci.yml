@@ -22,7 +22,7 @@ jobs:
       - name: Install validation tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y desktop-file-utils libxml2-utils
+          sudo apt-get install -y desktop-file-utils libxml2-utils python3-tk
 
       - name: Syntax-check Linux shell scripts
         run: bash -n scripts/linux/install.sh scripts/linux/install_deps.sh
@@ -66,6 +66,7 @@ jobs:
         run: |
           docker run --rm \
             -e DEBIAN_FRONTEND=noninteractive \
+            -e PREP="$PREP" \
             -v "$GITHUB_WORKSPACE:/repo" \
             -w /repo \
             "$IMAGE" \
