@@ -5,13 +5,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from . import __version__
 from .core import encrypt_folder, get_folder_state, lock_folder, unlock_folder
-
-try:
-    from .ui.gtk_ui import run_gtk
-    HAS_GTK = True
-except Exception:
-    HAS_GTK = False
 
 
 def execute_action(action: str, path: str, prompt_fn, notify_fn) -> None:
@@ -48,6 +43,7 @@ def execute_action(action: str, path: str, prompt_fn, notify_fn) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog='foldervault')
+    parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     sub = parser.add_subparsers(dest='action', required=True)
     for action in ('encrypt', 'unlock', 'lock', 'toggle', 'status'):
         p = sub.add_parser(action)
@@ -58,11 +54,13 @@ def main() -> None:
         print(get_folder_state(args.path))
         return
 
-    if HAS_GTK:
-        run_gtk(args.action, args.path, execute_action)
-    else:
+    try:
+        from .ui.gtk_ui import run_gtk
+    except (ImportError, ValueError, OSError):
         from .ui.tk_ui import run_tk
         run_tk(args.action, args.path, execute_action)
+    else:
+        run_gtk(args.action, args.path, execute_action)
 
 
 if __name__ == '__main__':

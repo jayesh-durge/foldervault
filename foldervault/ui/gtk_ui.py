@@ -9,6 +9,8 @@ import gi
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gio, GLib, Gtk
 
+from ..core import validate_new_password
+
 
 class PasswordWindow(Gtk.ApplicationWindow):
     """Compact, non-resizable password prompt with inline validation and Enter submit."""
@@ -88,8 +90,9 @@ class PasswordWindow(Gtk.ApplicationWindow):
             self.entry.grab_focus()
             return
         if self.confirm is not None:
-            if len(password) < 8:
-                self._set_error('Password must be at least 8 characters.')
+            pw_error = validate_new_password(password)
+            if pw_error:
+                self._set_error(pw_error)
                 self.entry.grab_focus()
                 return
             confirmation = self.confirm.get_text()
@@ -138,7 +141,7 @@ def notify(title: str, message: str, error: bool = False) -> None:
     if not error and shutil.which('notify-send'):
         try:
             subprocess.Popen(
-                ['notify-send', '--app-name=FolderVault', '--icon=security-high', title, message],
+                ['notify-send', '--app-name=FolderVault', '--icon=security-high', '--', title, message],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

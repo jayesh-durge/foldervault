@@ -4,12 +4,14 @@ from __future__ import annotations
 import shutil
 import subprocess
 
+from ..core import validate_new_password
+
 
 def notify(title: str, message: str, error: bool = False) -> None:
     if not error and shutil.which('notify-send'):
         try:
             subprocess.Popen(
-                ['notify-send', '--app-name=FolderVault', '--icon=security-high', title, message],
+                ['notify-send', '--app-name=FolderVault', '--icon=security-high', '--', title, message],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -61,8 +63,9 @@ def ask_password(title: str, prompt: str, confirm: bool = False) -> str | None:
             entry.focus_set()
             return
         if confirm_entry is not None:
-            if len(password) < 8:
-                error_var.set('Password must be at least 8 characters.')
+            pw_error = validate_new_password(password)
+            if pw_error:
+                error_var.set(pw_error)
                 entry.focus_set()
                 return
             if password != confirm_entry.get():

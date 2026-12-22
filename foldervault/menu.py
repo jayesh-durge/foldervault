@@ -1,6 +1,7 @@
 """Shared stdlib-only menu detection and launcher helpers for file managers."""
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -11,9 +12,23 @@ HIDDEN_SUFFIX = '.foldervault'
 LEGACY_SUFFIX = '-decrypted'
 
 
+def _is_safe_component_name(value) -> bool:
+    return (
+        isinstance(value, str)
+        and value not in ('', '.', '..')
+        and os.path.basename(value) == value
+        and '/' not in value
+        and '\\' not in value
+        and '\0' not in value
+    )
+
+
 def _normalize_path(raw: str) -> str:
+    raw = raw.strip()
     if raw.startswith('file://'):
         parsed = urlparse(raw)
+        if parsed.netloc not in ('', 'localhost'):
+            return ''
         path_str = unquote(parsed.path)
         if os.name == 'nt' and path_str.startswith('/') and len(path_str) > 2 and path_str[2] == ':':
             path_str = path_str[1:]
@@ -54,7 +69,13 @@ def _is_mountpoint(path: str) -> bool:
 
 
 def is_vault_cipher(path: str) -> bool:
-    return os.path.isdir(path) and not os.path.islink(path) and os.path.isfile(os.path.join(path, CONFIG))
+    cfg = os.path.join(path, CONFIG)
+    return (
+        os.path.isdir(path)
+        and not os.path.islink(path)
+        and os.path.isfile(cfg)
+        and not os.path.islink(cfg)
+    )
 
 
 def hidden_cipher_for(path: str) -> str:
@@ -64,12 +85,13 @@ def hidden_cipher_for(path: str) -> str:
 
 def read_marker(cipher: str):
     marker = os.path.join(cipher, MARKER)
-    if not os.path.isfile(marker):
+    if not os.path.isfile(marker) or os.path.islink(marker):
         return None
     try:
         with open(marker, encoding='utf-8') as f:
-            return json.load(f)
-    except Exception:
+            data = json.load(f)
+            return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
 
 
@@ -81,55 +103,77 @@ def plain_for_hidden_cipher(hidden: str) -> str:
     parent, name = os.path.split(os.path.normpath(hidden))
     plain_name = name[1:-len(HIDDEN_SUFFIX)]
     marker = read_marker(hidden)
-    if marker and marker.get('name'):
-        plain_name = marker['name']
+    marked_name = marker.get('name') if marker else None
+    if _is_safe_component_name(marked_name):
+        plain_name = marked_name
     return os.path.join(parent, plain_name)
 
 
 def get_menu_actions(path: str):
     """Return list of (action, label, tip) tuples for a directory path."""
     norm = _normalize_path(path)
+    if not norm:
+        return []
     name = os.path.basename(norm)
     hidden = hidden_cipher_for(norm)
 
     if is_hidden_cipher_name(name) and is_vault_cipher(norm):
         plain = plain_for_hidden_cipher(norm)
         if _is_mountpoint(plain):
-            return [('lock', 'Lock with FolderVault', 'Lock and hide the decrypted folder')]
-        return [('unlock', 'Unlock with FolderVault', 'Decrypt and show this folder')]
+            return [('lock', 'Lock Folder', 'Lock and hide the decrypted folder')]
+        return [('unlock', 'Unlock Folder', 'Decrypt and show this folder')]
     if is_vault_cipher(norm):
-        return [('unlock', 'Unlock with FolderVault', 'Decrypt and replace with unlocked folder')]
+        return [('unlock', 'Unlock Folder', 'Decrypt and replace with unlocked folder')]
     if is_vault_cipher(hidden):
         if _is_mountpoint(norm):
-            return [('lock', 'Lock with FolderVault', 'Lock this folder without asking for password')]
+            return [('lock', 'Lock Folder', 'Lock this folder without asking for password')]
         return [
-            ('unlock', 'Unlock with FolderVault', 'Decrypt and show this folder'),
-            ('lock', 'Lock with FolderVault', 'Restore locked folder without asking for password'),
+            ('unlock', 'Unlock Folder', 'Decrypt and show this folder'),
+            ('lock', 'Lock Folder', 'Restore locked folder without asking for password'),
         ]
     if norm.endswith(LEGACY_SUFFIX) and is_vault_cipher(norm[:-len(LEGACY_SUFFIX)]):
-        return [('lock', 'Lock with FolderVault', 'Unmount and lock this encrypted folder')]
-    return [('encrypt', 'Encrypt with FolderVault…', 'Encrypt this folder with a password')]
+        return [('lock', 'Lock Folder', 'Unmount and lock this encrypted folder')]
+    return [('encrypt', 'Lock Folder', 'Set a password and protect this folder')]
+
+
+def _open_private_log(log_path: Path):
+    flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(log_path, flags, 0o600)
+    return os.fdopen(fd, 'a', encoding='utf-8')
 
 
 def launch_action(action: str, path: str):
     """Launch the FolderVault CLI/GUI executable detached from the file manager."""
     norm = _normalize_path(path)
+    if not norm:
+        return
     executable = Path.home() / '.local' / 'bin' / 'foldervault'
     if not executable.is_file():
         executable = Path('/usr/bin/foldervault')
+    if not executable.is_file():
+        found = shutil.which('foldervault')
+        if found:
+            executable = Path(found)
 
     cache = Path.home() / '.cache' / 'foldervault'
     cache.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(cache, 0o700)
+    except OSError:
+        pass
     log_path = cache / 'launcher.log'
 
     if not executable.is_file():
-        log_path.write_text(
-            f'FolderVault executable not found. Expected {Path.home() / ".local/bin/foldervault"}\n',
-            encoding='utf-8',
-        )
+        try:
+            with _open_private_log(log_path) as log:
+                log.write(
+                    f'FolderVault executable not found. Expected {Path.home() / ".local/bin/foldervault"}\n'
+                )
+        except OSError:
+            pass
         return
 
-    with open(log_path, 'a', encoding='utf-8') as log:
+    with _open_private_log(log_path) as log:
         log.write(f'\nLaunching: {action} {norm!r}\n')
         log.flush()
         try:
