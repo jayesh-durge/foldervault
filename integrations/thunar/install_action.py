@@ -1,11 +1,14 @@
 """Register FolderVault as a Thunar (XFCE) custom action in uca.xml."""
+import os
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
 def install_thunar_action(bin_path: str):
-    uca_path = Path.home() / '.config' / 'thunar' / 'uca.xml'
+    config_home = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config')))
+    uca_path = config_home / 'thunar' / 'uca.xml'
     uca_path.parent.mkdir(parents=True, exist_ok=True)
     if uca_path.is_file():
         tree = ET.parse(uca_path)
@@ -35,7 +38,16 @@ def install_thunar_action(bin_path: str):
 
     if hasattr(ET, 'indent'):
         ET.indent(tree, space='  ')
-    tree.write(uca_path, encoding='utf-8', xml_declaration=True)
+    fd, tmp_name = tempfile.mkstemp(prefix='.uca-', suffix='.xml', dir=uca_path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as tmp_file:
+            tree.write(tmp_file, encoding='utf-8', xml_declaration=True)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_name, uca_path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
 
 
 if __name__ == '__main__':

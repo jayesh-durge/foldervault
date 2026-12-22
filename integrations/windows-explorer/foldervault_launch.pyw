@@ -1,4 +1,5 @@
 """Windowless launcher for Windows File Explorer context menu."""
+from datetime import datetime
 import os
 import sys
 import traceback
@@ -29,6 +30,15 @@ class _SafeLogStream:
         pass
 
 
+def _log_event(message: str) -> None:
+    try:
+        stamp = datetime.now().isoformat(timespec='seconds')
+        with open(log_path, 'a', encoding='utf-8') as f:
+            f.write(f'[{stamp}] {message}\n')
+    except OSError:
+        pass
+
+
 if sys.stdout is None:
     sys.stdout = _SafeLogStream(log_path)
 if sys.stderr is None:
@@ -37,6 +47,7 @@ if sys.stderr is None:
 from foldervault.app import main
 
 if __name__ == '__main__':
+    _log_event(f'Launch args={sys.argv[1:]!r}')
     try:
         main()
     except Exception:
