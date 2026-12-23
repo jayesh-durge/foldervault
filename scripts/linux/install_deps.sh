@@ -52,6 +52,7 @@ has_gui_toolkit() {
 try:
     import gi
     gi.require_version('Gtk', '4.0')
+    from gi.repository import Gtk  # noqa: F401
 except Exception:
     import tkinter
 PY
@@ -70,13 +71,19 @@ has_nautilus_python() {
 }
 
 has_nemo_python() {
-    [ -f /usr/lib/nemo/extensions-3.0/libnemo-python.so ] \
+    local py
+    py="$(command -v python3 || command -v python || true)"
+    [ -n "$py" ] && "$py" -c "import gi; gi.require_version('Nemo', '3.0')" >/dev/null 2>&1 \
+        || [ -f /usr/lib/nemo/extensions-3.0/libnemo-python.so ] \
         || [ -f /usr/lib/x86_64-linux-gnu/nemo/extensions-3.0/libnemo-python.so ] \
         || [ -f /usr/lib64/nemo/extensions-3.0/libnemo-python.so ]
 }
 
 has_caja_python() {
-    [ -f /usr/lib/caja/extensions-2.0/libcaja-python.so ] \
+    local py
+    py="$(command -v python3 || command -v python || true)"
+    [ -n "$py" ] && "$py" -c "import gi; gi.require_version('Caja', '2.0')" >/dev/null 2>&1 \
+        || [ -f /usr/lib/caja/extensions-2.0/libcaja-python.so ] \
         || [ -f /usr/lib/x86_64-linux-gnu/caja/extensions-2.0/libcaja-python.so ] \
         || [ -f /usr/lib64/caja/extensions-2.0/libcaja-python.so ]
 }

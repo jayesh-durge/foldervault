@@ -10,23 +10,45 @@ $ErrorActionPreference = "Stop"
 $InstallDir = Join-Path $env:LOCALAPPDATA "FolderVault"
 $RegKey = "HKCU:\Software\Classes\Directory\shell\FolderVault"
 
-function Find-PythonGui {
-    $pw = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
-    if ($pw) { return $pw }
-    $py = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
-    if (-not $py) { $py = (Get-Command python -ErrorAction SilentlyContinue).Source }
-    if ($py) {
-        $candidate = Join-Path (Split-Path $py) "pythonw.exe"
-        if (Test-Path $candidate) { return $candidate }
-        return $py
+function Test-RealPython([string]$ExePath) {
+    if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { return $false }
+    try {
+        & $ExePath -B -c "import sys; sys.exit(0)" 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+function Find-PythonCli {
+    foreach ($name in @("python.exe", "python")) {
+        $cmds = Get-Command $name -All -ErrorAction SilentlyContinue
+        foreach ($cmd in $cmds) {
+            if ($cmd.Source -and (Test-RealPython $cmd.Source)) { return $cmd.Source }
+        }
+    }
+    $pyLauncher = Get-Command py.exe -ErrorAction SilentlyContinue
+    if ($pyLauncher) {
+        try {
+            $resolved = (& $pyLauncher.Source -3 -B -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
+            if ($resolved -and (Test-RealPython $resolved.Trim())) { return $resolved.Trim() }
+        } catch {}
     }
     return $null
 }
 
-function Find-PythonCli {
-    $py = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
-    if (-not $py) { $py = (Get-Command python -ErrorAction SilentlyContinue).Source }
-    return $py
+function Find-PythonGui {
+    $py = Find-PythonCli
+    if ($py) {
+        $sibling = Join-Path (Split-Path $py -Parent) "pythonw.exe"
+        if (Test-Path -LiteralPath $sibling -PathType Leaf) { return $sibling }
+        return $py
+    }
+    $cmds = Get-Command pythonw.exe -All -ErrorAction SilentlyContinue
+    foreach ($cmd in $cmds) {
+        if ($cmd.Source -and ($cmd.Source -notlike "*\WindowsApps\*")) { return $cmd.Source }
+    }
+    return $null
 }
 
 function Find-CppcryptfsCtlLocal {
@@ -44,14 +66,10 @@ function Find-CppcryptfsCtlLocal {
 }
 
 function Test-DokanyLocal {
-    $sys32 = Join-Path $env:SystemRoot "System32"
-    if ((Test-Path (Join-Path $sys32 "dokan2.dll")) -or (Test-Path (Join-Path $sys32 "dokan1.dll"))) {
-        return $true
-    }
-    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
-        if ($base -and (Test-Path (Join-Path $base "Dokan"))) { return $true }
-    }
-    return $false
+    $dll = Join-Path (Join-Path $env:SystemRoot "System32") "dokan2.dll"
+    if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { return $false }
+    $v = (Get-Item -LiteralPath $dll).VersionInfo
+    return ($v.FileMajorPart -eq 2 -and $v.FileMinorPart -eq 3)
 }
 
 function Invoke-Verify {
@@ -140,9 +158,9 @@ function Invoke-Verify {
 
     # External Windows encryption dependencies (warnings so CI without Dokany still verifies install cleanly)
     if (Test-DokanyLocal) {
-        Write-Pass "Dokany driver/library detected"
+        Write-Pass "Dokany 2.3 driver/library detected"
     } else {
-        Write-Warn "Dokany not detected yet (run scripts\windows\install_deps.ps1 and reboot if just installed)"
+        Write-Warn "Dokany 2.3 not detected yet (run scripts\windows\install_deps.ps1 to check required dependencies)"
     }
 
     $ctl = Find-CppcryptfsCtlLocal
@@ -155,7 +173,7 @@ function Invoke-Verify {
             Write-Warn "cppcryptfs.exe not found next to cppcryptfsctl.exe"
         }
     } else {
-        Write-Warn "cppcryptfsctl.exe not found yet (run scripts\windows\install_deps.ps1)"
+        Write-Warn "cppcryptfsctl.exe not found yet (run scripts\windows\install_deps.ps1 to check required dependencies)"
     }
 
     Write-Host "Summary: $($stats.passed) passed, $($stats.warned) warnings, $($stats.failed) failed"
@@ -179,9 +197,10 @@ if ($Uninstall) {
 
 if (-not $SkipDeps) {
     $DepsScript = Join-Path $PSScriptRoot "install_deps.ps1"
-    & $DepsScript -DryRun:$DryRun
-    if ($LASTEXITCODE -ne 0 -and -not $DryRun) {
-        Write-Warning "Dependency installation finished with warnings or errors; continuing setup."
+    & $DepsScript
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host 'Install the missing dependencies listed above, then rerun setup.'
+        exit 1
     }
     if (-not $DryRun) {
         $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
@@ -211,12 +230,28 @@ $SourceLauncher = Join-Path $RepoRoot "integrations\windows-explorer\foldervault
 $TargetPkg = Join-Path $InstallDir "foldervault"
 $LauncherPath = Join-Path $InstallDir "foldervault_launch.pyw"
 
+$StagePkg = Join-Path $InstallDir "foldervault.install-$PID"
+$BackupPkg = Join-Path $InstallDir "foldervault.previous-$PID"
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-if (Test-Path $TargetPkg) {
-    Remove-Item -Path $TargetPkg -Recurse -Force
+foreach ($tmpDir in @($StagePkg, $BackupPkg)) {
+    if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force }
 }
-Copy-Item -Path $SourcePkg -Destination $TargetPkg -Recurse -Force
-Get-ChildItem -Path $TargetPkg -Directory -Filter "__pycache__" -Recurse -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+Copy-Item -Path $SourcePkg -Destination $StagePkg -Recurse -Force
+Get-ChildItem -Path $StagePkg -Directory -Filter "__pycache__" -Recurse -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+if (Test-Path -LiteralPath $TargetPkg) {
+    Move-Item -LiteralPath $TargetPkg -Destination $BackupPkg
+}
+try {
+    Move-Item -LiteralPath $StagePkg -Destination $TargetPkg
+    if (Test-Path -LiteralPath $BackupPkg) {
+        Remove-Item -LiteralPath $BackupPkg -Recurse -Force
+    }
+} catch {
+    if ((Test-Path -LiteralPath $BackupPkg) -and -not (Test-Path -LiteralPath $TargetPkg)) {
+        Move-Item -LiteralPath $BackupPkg -Destination $TargetPkg
+    }
+    throw
+}
 Copy-Item -Path $SourceLauncher -Destination $LauncherPath -Force
 
 # Register per-user context menu on folders (no Administrator privileges required).
