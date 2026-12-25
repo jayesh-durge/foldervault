@@ -39,6 +39,20 @@ def set_hidden(path: Path) -> None:
         pass
 
 
+def clear_hidden(path: Path) -> None:
+    """Clear the hidden attribute on Windows File Explorer (no-op on POSIX)."""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        attrs = kernel32.GetFileAttributesW(str(path))
+        if attrs != -1 and (attrs & _FILE_ATTRIBUTE_HIDDEN):
+            kernel32.SetFileAttributesW(str(path), attrs & ~_FILE_ATTRIBUTE_HIDDEN)
+    except Exception:
+        pass
+
+
 def windows_norm(path_str: str) -> str:
     return os.path.normcase(os.path.normpath(path_str.strip())).replace('/', '\\').lower().rstrip('\\')
 
@@ -143,6 +157,19 @@ def _check_transportable_password(password: str) -> None:
         raise VaultError('Passwords cannot contain newline or NUL characters.')
 
 
+def _decode_windows_output(data: bytes | str | None) -> str:
+    """Decode stdout/stderr from cppcryptfsctl.exe (which emits UTF-16LE without a BOM)."""
+    if not data:
+        return ''
+    if isinstance(data, str):
+        return data.replace('\x00', '') if '\x00' in data else data
+    if data.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return data.decode('utf-16', errors='replace')
+    if b'\x00' in data:
+        return data.decode('utf-16-le', errors='replace')
+    return data.decode('utf-8', errors='replace')
+
+
 def _run_cppcryptfsctl(
     args,
     *,
@@ -155,7 +182,6 @@ def _run_cppcryptfsctl(
         _check_transportable_password(password)
     cmd = [find_engine(), *args]
     kwargs: dict = {
-        'text': True,
         'stdout': subprocess.PIPE,
         'stderr': subprocess.PIPE,
         'timeout': _ENGINE_TIMEOUT_SECONDS,
@@ -163,7 +189,7 @@ def _run_cppcryptfsctl(
     if IS_WINDOWS:
         kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
-    stdin_data = f'{password}\n' if password is not None else None
+    stdin_data = f'{password}\n'.encode('utf-8') if password is not None else None
     try:
         if stdin_data is not None:
             p = subprocess.run(cmd, input=stdin_data, **kwargs)
@@ -173,6 +199,13 @@ def _run_cppcryptfsctl(
         raise VaultError(f'cppcryptfsctl timed out after {_ENGINE_TIMEOUT_SECONDS}s.') from exc
     except OSError as exc:
         raise VaultError(f'Failed to run cppcryptfsctl: {exc}') from exc
+
+    p = subprocess.CompletedProcess(
+        p.args,
+        p.returncode,
+        _decode_windows_output(p.stdout),
+        _decode_windows_output(p.stderr),
+    )
 
     # Exit code 2 means cppcryptfsctl could not reach the running cppcryptfs.exe named pipe.
     if p.returncode == 2 and auto_start and not _retried and IS_WINDOWS:

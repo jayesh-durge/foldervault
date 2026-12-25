@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -17,6 +18,7 @@ from urllib.parse import unquote, urlparse
 from .backends import (
     IS_WINDOWS,
     VaultError,
+    clear_hidden,
     engine_init,
     engine_mount,
     engine_sync,
@@ -300,9 +302,27 @@ def _write_marker(cipher: Path, name: str, *, state: str = 'locked') -> None:
             os.unlink(tmp)
 
 
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+_VOLUME_TARGET_RE = re.compile(r'^(?:\\\\\?\\|\\\?\?\\)Volume\{[0-9a-fA-F-]+\}\\?$')
+
+
 def _path_lexists(path: Path) -> bool:
     """Return True even for broken/dangling Windows reparse points where exists() is False."""
     return os.path.lexists(path)
+
+
+def _is_stale_volume_mountpoint(path: Path) -> bool:
+    """Return True for a dangling Windows Volume{...} mount-point reparse point."""
+    if not IS_WINDOWS or not _path_lexists(path) or path.is_symlink() or path.exists():
+        return False
+    try:
+        st = os.lstat(path)
+        if getattr(st, 'st_reparse_tag', 0) != _IO_REPARSE_TAG_MOUNT_POINT:
+            return False
+        target = os.readlink(path)
+    except OSError:
+        return False
+    return bool(_VOLUME_TARGET_RE.match(target))
 
 
 def _remove_mount_dir(path: Path) -> bool:
@@ -317,7 +337,7 @@ def _remove_mount_dir(path: Path) -> bool:
     return not _path_lexists(path)
 
 
-def _wait_for_mount(plain: Path, *, attempts: int = 8) -> None:
+def _wait_for_mount(plain: Path, *, attempts: int = 8, operation: str = 'Unlock') -> None:
     """Wait until a Windows Dokany directory mount is listed and readable."""
     if not IS_WINDOWS:
         return
@@ -326,7 +346,10 @@ def _wait_for_mount(plain: Path, *, attempts: int = 8) -> None:
     for attempt in range(max(1, attempts)):
         if is_mountpoint(plain):
             try:
-                next(plain.iterdir(), None)
+                # Use os.listdir() rather than Path.iterdir()/os.scandir():
+                # empty Dokany 2.3.x directory mounts can raise WinError 2 from
+                # FindFirstFileW/os.scandir() while os.listdir() succeeds.
+                os.listdir(plain)
                 return
             except OSError as exc:
                 last_error = exc
@@ -334,7 +357,7 @@ def _wait_for_mount(plain: Path, *, attempts: int = 8) -> None:
             time.sleep(delays[min(attempt, len(delays) - 1)])
     detail = f' ({last_error})' if last_error is not None else ''
     raise VaultError(
-        f'Unlock failed: mount did not become visible at {plain}{detail}. '
+        f'{operation} failed: mount did not become visible at {plain}{detail}. '
         'Ensure Dokany 2.3.x is installed, restart Windows if just installed, '
         'and confirm cppcryptfs can mount to this empty NTFS folder.'
     )
@@ -344,7 +367,8 @@ def _restore_cipher_in_place(plain: Path, hidden: Path) -> None:
     """Replace an empty unmounted directory at `plain` with `hidden` atomically."""
     if is_mountpoint(plain):
         raise VaultError('Cannot lock while folder is still mounted.')
-    if _path_lexists(plain):
+    stale_mount = _is_stale_volume_mountpoint(plain)
+    if _path_lexists(plain) and not stale_mount:
         if not plain.is_dir() or plain.is_symlink():
             raise VaultError(f'Mount path is not a regular directory: {plain}')
         try:
@@ -359,7 +383,10 @@ def _restore_cipher_in_place(plain: Path, hidden: Path) -> None:
             )
 
     _write_marker(hidden, plain.name, state='locked')
-    if plain.exists():
+    if stale_mount:
+        os.rmdir(plain)
+        rename_with_retry(hidden, plain)
+    elif plain.exists():
         temp_empty = plain.with_name(f'.{plain.name}.foldervault-empty-{os.getpid()}')
         if _path_lexists(temp_empty):
             if temp_empty.is_dir() and not temp_empty.is_symlink():
@@ -476,7 +503,7 @@ def encrypt_folder(source: str, password: str, *, keep_unlocked: bool = True) ->
         mount_created = True
         engine_mount(hidden, src, password)
         mounted = True
-        _wait_for_mount(src)
+        _wait_for_mount(src, operation='Encrypt')
         _copy_contents(staging, src)
         if _walk_manifest(src) != original_manifest:
             raise VaultError(
@@ -495,7 +522,7 @@ def encrypt_folder(source: str, password: str, *, keep_unlocked: bool = True) ->
             try:
                 engine_mount(hidden, src, password)
                 mounted = True
-                _wait_for_mount(src)
+                _wait_for_mount(src, operation='Encrypt')
             except Exception as exc:
                 still_mounted = False
                 if mounted or is_mountpoint(src):
@@ -555,6 +582,7 @@ def encrypt_folder(source: str, password: str, *, keep_unlocked: bool = True) ->
         if not still_mounted and not _path_lexists(src):
             try:
                 rename_with_retry(staging, src)
+                clear_hidden(src)
             except Exception as rb_exc:
                 raise VaultError(
                     f'{exc}\n\nRollback could not restore {staging} -> {src} ({rb_exc}). '
@@ -589,6 +617,8 @@ def unlock_folder(cipher_path: str, password: str) -> str:
     if state == 'detached_locked':
         plain = path
         hidden = hidden_cipher_for(plain)
+        if _is_stale_volume_mountpoint(plain):
+            _remove_mount_dir(plain)
         if plain.exists():
             try:
                 has_entries = any(plain.iterdir())

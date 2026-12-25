@@ -396,19 +396,19 @@ class TestVaultLifecycle(unittest.TestCase):
             def fake_unmount(_plain, **_kwargs):
                 mounted['value'] = False
 
-            orig_iterdir = Path.iterdir
+            orig_listdir = os.listdir
 
-            def fake_iterdir(self):
-                if self == plain and mounted['value']:
+            def fake_listdir(target):
+                if Path(target) == plain and mounted['value']:
                     raise OSError('Location is not available')
-                return orig_iterdir(self)
+                return orig_listdir(target)
 
             with (
                 mock.patch.object(core, 'IS_WINDOWS', True),
                 mock.patch.object(core, 'engine_mount', side_effect=fake_mount),
                 mock.patch.object(core, 'engine_unmount', side_effect=fake_unmount),
                 mock.patch.object(core, 'is_mountpoint', side_effect=lambda _path: mounted['value']),
-                mock.patch.object(Path, 'iterdir', new=fake_iterdir),
+                mock.patch.object(core.os, 'listdir', side_effect=fake_listdir),
                 mock.patch.object(core.time, 'sleep'),
             ):
                 with self.assertRaisesRegex(backends.VaultError, 'Location is not available'):
@@ -536,6 +536,7 @@ class TestVaultLifecycle(unittest.TestCase):
                 mock.patch.object(core, 'IS_WINDOWS', True),
                 mock.patch.object(core, 'find_engine', return_value='cppcryptfsctl.exe'),
                 mock.patch.object(core, 'set_hidden'),
+                mock.patch.object(core, 'clear_hidden') as clear_hidden_mock,
                 mock.patch.object(core, 'engine_init', side_effect=fake_init),
                 mock.patch.object(core, 'engine_mount', side_effect=fake_mount),
                 mock.patch.object(core, 'engine_unmount', side_effect=fake_unmount),
@@ -549,6 +550,7 @@ class TestVaultLifecycle(unittest.TestCase):
             self.assertFalse(mounted['value'])
             self.assertTrue((docs / 'important.txt').is_file())
             self.assertEqual((docs / 'important.txt').read_text(encoding='utf-8'), 'keep me')
+            clear_hidden_mock.assert_called_once_with(docs)
             self.assertFalse((root / '.tester.foldervault').exists())
             self.assertEqual(list(root.glob('.tester.foldervault-source-*')), [])
 
@@ -917,7 +919,7 @@ class TestUnmountAndWindowsBackend(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             calls.append((cmd, kwargs))
-            return subprocess.CompletedProcess(cmd, 0, '', '')
+            return subprocess.CompletedProcess(cmd, 0, b'', b'')
 
         cipher = Path(r'C:\Vault data')
         plain = Path('R:\\')
@@ -939,8 +941,8 @@ class TestUnmountAndWindowsBackend(unittest.TestCase):
         for cmd, kwargs in calls:
             self.assertEqual(cmd[0], r'C:\cppcryptfs\cppcryptfsctl.exe')
             self.assertEqual(kwargs.get('creationflags'), getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        self.assertEqual(calls[0][1]['input'], 'secret pass\n')
-        self.assertEqual(calls[1][1]['input'], 'secret pass\n')
+        self.assertEqual(calls[0][1]['input'], b'secret pass\n')
+        self.assertEqual(calls[1][1]['input'], b'secret pass\n')
         self.assertNotIn('secret pass', ' '.join(calls[0][0]), 'password was exposed in process arguments')
         self.assertNotIn('secret pass', ' '.join(calls[1][0]), 'password was exposed in process arguments')
 
@@ -1084,8 +1086,8 @@ class TestUnmountAndWindowsBackend(unittest.TestCase):
         def fake_subproc(cmd, **kwargs):
             calls.append(cmd)
             if len(calls) == 1:
-                return subprocess.CompletedProcess(cmd, 2, '', 'cppcryptfs is not running')
-            return subprocess.CompletedProcess(cmd, 0, 'X: C:\\Vault', '')
+                return subprocess.CompletedProcess(cmd, 2, b'', 'cppcryptfs is not running'.encode('utf-16-le'))
+            return subprocess.CompletedProcess(cmd, 0, 'X: C:\\Vault'.encode('utf-16-le'), b'')
 
         with (
             mock.patch.object(backends, 'IS_WINDOWS', True),
@@ -1119,11 +1121,97 @@ class TestUnmountAndWindowsBackend(unittest.TestCase):
             mock.patch.object(
                 backends.subprocess,
                 'run',
-                return_value=subprocess.CompletedProcess(['ctl'], 2, '', ''),
+                return_value=subprocess.CompletedProcess(['ctl'], 2, b'', b''),
             ),
         ):
             with self.assertRaisesRegex(backends.VaultError, 'Could not connect to cppcryptfs.exe'):
                 backends._run_cppcryptfsctl(['--mount=a', '--drive=b'], check=True)
+
+    def test_windows_decodes_utf16le_cppcryptfsctl_output(self) -> None:
+        raw_list = (
+            'A:\r\n'
+            'C:\\Users\\jayes\\Downloads\\tester\r\n'
+            'C:\\Users\\café\\Docs C:\\Users\\café\\.Docs.foldervault\r\n'
+        ).encode('utf-16-le')
+        with (
+            mock.patch.object(backends, 'IS_WINDOWS', True),
+            mock.patch.object(backends, 'find_engine', return_value=r'C:\cppcryptfs\cppcryptfsctl.exe'),
+            mock.patch.object(
+                backends.subprocess,
+                'run',
+                return_value=subprocess.CompletedProcess(['ctl'], 0, raw_list, b''),
+            ),
+        ):
+            self.assertFalse(backends.is_mountpoint(Path(r'C:\Users\jayes\Downloads\tester')))
+            self.assertTrue(backends.is_mountpoint(Path(r'C:\Users\café\Docs')))
+
+        raw_err = 'Password incorrect.'.encode('utf-16-le')
+        with (
+            mock.patch.object(backends, 'IS_WINDOWS', True),
+            mock.patch.object(backends, 'find_engine', return_value=r'C:\cppcryptfs\cppcryptfsctl.exe'),
+            mock.patch.object(
+                backends.subprocess,
+                'run',
+                return_value=subprocess.CompletedProcess(['ctl'], 1, b'', raw_err),
+            ),
+        ):
+            with self.assertRaisesRegex(backends.VaultError, '^Password incorrect\\.$'):
+                backends._run_cppcryptfsctl(['--mount=a', '--drive=b'], password='wrongpass')
+
+    def test_windows_encrypt_wait_for_mount_reports_encrypt_and_handles_scandir_winerror2(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            plain = Path(td) / 'Docs'
+            plain.mkdir()
+            with (
+                mock.patch.object(core, 'IS_WINDOWS', True),
+                mock.patch.object(core, 'is_mountpoint', return_value=True),
+                mock.patch.object(core.os, 'listdir', return_value=[]),
+                mock.patch.object(Path, 'iterdir', side_effect=FileNotFoundError(2, 'The system cannot find the file specified')),
+            ):
+                core._wait_for_mount(plain, operation='Encrypt')
+
+            with (
+                mock.patch.object(core, 'IS_WINDOWS', True),
+                mock.patch.object(core, 'is_mountpoint', return_value=False),
+                mock.patch.object(core.time, 'sleep'),
+            ):
+                with self.assertRaisesRegex(backends.VaultError, '^Encrypt failed: mount did not become visible'):
+                    core._wait_for_mount(plain, operation='Encrypt')
+
+    def test_windows_restore_removes_stale_dokany_volume_mountpoint_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            plain = root / 'Docs'
+            hidden = root / '.Docs.foldervault'
+            hidden.mkdir()
+            (hidden / core.CONFIG).write_text('conf', encoding='utf-8')
+            fake_stat = type('FakeStat', (), {'st_reparse_tag': core._IO_REPARSE_TAG_MOUNT_POINT})()
+
+            with (
+                mock.patch.object(core, 'IS_WINDOWS', True),
+                mock.patch.object(core, 'is_mountpoint', return_value=False),
+                mock.patch.object(core, '_path_lexists', return_value=True),
+                mock.patch.object(Path, 'is_symlink', return_value=False),
+                mock.patch.object(Path, 'exists', return_value=False),
+                mock.patch.object(core.os, 'lstat', return_value=fake_stat),
+                mock.patch.object(core.os, 'readlink', return_value='\\\\?\\Volume{d6cc17c5-173c-4085-bce7-964f1e9f5de9}\\'),
+                mock.patch.object(core.os, 'rmdir') as rmdir_mock,
+                mock.patch.object(core, 'rename_with_retry') as rename_mock,
+            ):
+                core._restore_cipher_in_place(plain, hidden)
+            rmdir_mock.assert_called_once_with(plain)
+            rename_mock.assert_called_once_with(hidden, plain)
+
+            # A junction pointing to a regular folder must NOT be removed.
+            with (
+                mock.patch.object(core, 'IS_WINDOWS', True),
+                mock.patch.object(core, '_path_lexists', return_value=True),
+                mock.patch.object(Path, 'is_symlink', return_value=False),
+                mock.patch.object(Path, 'exists', return_value=False),
+                mock.patch.object(core.os, 'lstat', return_value=fake_stat),
+                mock.patch.object(core.os, 'readlink', return_value=r'C:\Users\alice\Other'),
+            ):
+                self.assertFalse(core._is_stale_volume_mountpoint(plain))
 
     @unittest.skipIf(os.name == 'nt', 'Linux /proc/self/mountinfo only')
     def test_linux_mountinfo_decoding(self) -> None:
