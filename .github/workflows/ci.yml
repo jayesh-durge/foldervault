@@ -22,7 +22,7 @@ jobs:
       - name: Install validation tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y desktop-file-utils libxml2-utils python3-tk
+          sudo apt-get install -y desktop-file-utils gocryptfs libxml2-utils python3-tk
 
       - name: Syntax-check Linux shell scripts
         run: bash -n scripts/linux/install.sh scripts/linux/install_deps.sh
@@ -110,7 +110,7 @@ jobs:
 
       - name: Dry-run Windows installer
         shell: pwsh
-        run: .\scripts\windows\install.ps1 -DryRun
+        run: .\scripts\windows\install.ps1 -SkipDeps -DryRun
 
       - name: Install Windows Explorer integration (without external drivers)
         shell: pwsh

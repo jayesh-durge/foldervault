@@ -1,11 +1,13 @@
 """Register FolderVault as a Thunar (XFCE) custom action in uca.xml."""
 import sys
 import xml.etree.ElementTree as ET
+import os
 from pathlib import Path
 
 
 def install_thunar_action(bin_path: str):
-    uca_path = Path.home() / '.config' / 'thunar' / 'uca.xml'
+    config_home = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config')))
+    uca_path = config_home / 'thunar' / 'uca.xml'
     uca_path.parent.mkdir(parents=True, exist_ok=True)
     if uca_path.is_file():
         tree = ET.parse(uca_path)

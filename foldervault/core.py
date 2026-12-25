@@ -6,7 +6,11 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
+from functools import wraps
+import inspect
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -28,6 +32,83 @@ CONFIG = 'gocryptfs.conf'
 MARKER = '.foldervault.json'
 HIDDEN_SUFFIX = '.foldervault'
 LEGACY_SUFFIX = '-decrypted'
+_operation_locks = threading.local()
+
+
+def _lock_identity(raw: str | Path) -> tuple[Path, str]:
+    path = normalize_input_path(str(raw))
+    if is_hidden_cipher_name(path.name):
+        plain = plain_for_hidden_cipher(path)
+        if plain is not None:
+            path = plain
+    canonical = os.path.normcase(str(path.resolve(strict=False)))
+    digest = hashlib.sha256(canonical.encode('utf-8', errors='surrogatepass')).hexdigest()
+    return path.parent, digest
+
+
+@contextmanager
+def _folder_operation_lock(raw: str | Path):
+    """Nonblocking process lock stored beside, never inside, the renamed folder."""
+    parent, digest = _lock_identity(raw)
+    key = str(parent / digest)
+    held = getattr(_operation_locks, 'held', None)
+    if held is None:
+        held = _operation_locks.held = {}
+    if key in held:
+        held[key][1] += 1
+        try:
+            yield
+        finally:
+            held[key][1] -= 1
+        return
+
+    lock_path = parent / f'.foldervault-operation-{digest}.lock'
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        lock_file = os.fdopen(fd, 'r+b')
+    except OSError as exc:
+        raise VaultError(f'Cannot create folder operation lock beside {parent}: {exc}') from exc
+    set_hidden(lock_path)
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            lock_file.seek(0)
+            try:
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise VaultError(f'Another FolderVault operation is active for {raw}.') from exc
+        else:
+            import fcntl
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise VaultError(f'Another FolderVault operation is active for {raw}.') from exc
+        held[key] = [lock_file, 1]
+        try:
+            yield
+        finally:
+            held.pop(key, None)
+            if os.name == 'nt':
+                import msvcrt
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    finally:
+        lock_file.close()
+
+
+def _serialized_folder_operation(fn):
+    signature = inspect.signature(fn)
+    path_parameter = next(iter(signature.parameters))
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        bound = signature.bind_partial(*args, **kwargs)
+        path = bound.arguments[path_parameter]
+        with _folder_operation_lock(path):
+            return fn(*args, **kwargs)
+    return wrapped
 
 
 def normalize_input_path(raw: str) -> Path:
@@ -66,7 +147,8 @@ def read_marker(cipher: Path) -> dict | None:
     if not p.is_file():
         return None
     try:
-        return json.loads(p.read_text(encoding='utf-8'))
+        data = json.loads(p.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else None
     except Exception:
         return None
 
@@ -76,8 +158,17 @@ def plain_for_hidden_cipher(hidden: Path) -> Path | None:
         return None
     name = hidden.name[1:-len(HIDDEN_SUFFIX)]
     marker = read_marker(hidden)
-    if marker and marker.get('name'):
-        name = marker['name']
+    marked_name = marker.get('name') if marker else None
+    # Marker data is not trusted for path construction. A corrupted or
+    # hand-edited value must not escape this sibling directory.
+    if (
+        isinstance(marked_name, str)
+        and marked_name not in ('', '.', '..')
+        and Path(marked_name).name == marked_name
+        and '/' not in marked_name
+        and '\\' not in marked_name
+    ):
+        name = marked_name
     return hidden.with_name(name)
 
 
@@ -182,6 +273,46 @@ def _write_marker(cipher: Path, name: str, *, state: str = 'locked') -> None:
             os.unlink(tmp)
 
 
+def _path_lexists(path: Path) -> bool:
+    """Return True even for broken/dangling Windows reparse points where exists() is False."""
+    return os.path.lexists(path)
+
+
+def _remove_mount_dir(path: Path) -> bool:
+    """Remove an empty mount directory or unmounted dangling reparse point without following it."""
+    if not _path_lexists(path):
+        return True
+    try:
+        os.rmdir(path)
+    except OSError:
+        if path.exists() and not path.is_symlink():
+            rmtree_force(path)
+    return not _path_lexists(path)
+
+
+def _wait_for_mount(plain: Path, *, attempts: int = 8) -> None:
+    """Wait until a Windows Dokany directory mount is listed and readable."""
+    if not IS_WINDOWS:
+        return
+    delays = (0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 1.0)
+    last_error: OSError | None = None
+    for attempt in range(max(1, attempts)):
+        if is_mountpoint(plain):
+            try:
+                next(plain.iterdir(), None)
+                return
+            except OSError as exc:
+                last_error = exc
+        if attempt < attempts - 1:
+            time.sleep(delays[min(attempt, len(delays) - 1)])
+    detail = f' ({last_error})' if last_error is not None else ''
+    raise VaultError(
+        f'Unlock failed: mount did not become visible at {plain}{detail}. '
+        'Ensure Dokany 2.3.x is installed, restart Windows if just installed, '
+        'and confirm cppcryptfs can mount to this empty NTFS folder.'
+    )
+
+
 def _restore_cipher_in_place(plain: Path, hidden: Path) -> None:
     """Replace an empty unmounted directory at `plain` with `hidden` atomically."""
     if is_mountpoint(plain):
@@ -204,7 +335,14 @@ def _restore_cipher_in_place(plain: Path, hidden: Path) -> None:
     if plain.exists():
         temp_empty = plain.with_name(f'.{plain.name}.foldervault-empty-{os.getpid()}')
         if temp_empty.exists():
-            raise VaultError(f'Temporary path already exists: {temp_empty}')
+            if temp_empty.is_dir() and not temp_empty.is_symlink():
+                try:
+                    if not any(temp_empty.iterdir()):
+                        temp_empty.rmdir()
+                except OSError:
+                    pass
+            if temp_empty.exists():
+                raise VaultError(f'Temporary path already exists and is not empty: {temp_empty}')
         rename_with_retry(plain, temp_empty)
         set_hidden(temp_empty)
         try:
@@ -218,6 +356,60 @@ def _restore_cipher_in_place(plain: Path, hidden: Path) -> None:
         rename_with_retry(hidden, plain)
 
 
+@_serialized_folder_operation
+def recover_interrupted_restore(path: str | Path) -> bool:
+    """Finish the second rename of a lock interrupted after moving empty mount dir.
+
+    Recovery only moves a validated cipher into an absent destination. It never
+    replaces or removes an existing destination. Empty temporary placeholders
+    are cleaned only after the cipher is safely restored.
+    """
+    target = normalize_input_path(str(path))
+    if is_hidden_cipher_name(target.name) and is_vault_cipher(target):
+        hidden = target
+        plain = plain_for_hidden_cipher(hidden)
+        if plain is None:
+            return False
+    else:
+        plain = target
+        hidden = hidden_cipher_for(plain)
+    if not is_vault_cipher(hidden):
+        return False
+    prefix = f'.{plain.name}.foldervault-empty-'
+    placeholders = [item for item in plain.parent.iterdir() if item.name.startswith(prefix)]
+    if not placeholders:
+        return False
+    if is_mountpoint(plain):
+        return False
+    if plain.exists():
+        if plain.is_dir() and not plain.is_symlink():
+            try:
+                if not any(plain.iterdir()):
+                    return False
+            except OSError:
+                pass
+        raise VaultError(
+            f'Cannot recover interrupted lock: destination already exists: {plain}. '
+            'Move or inspect it manually; FolderVault did not change it.'
+        )
+    rename_with_retry(hidden, plain)
+    for placeholder in placeholders:
+        if placeholder.is_symlink() or not placeholder.is_dir():
+            continue
+        try:
+            next(placeholder.iterdir())
+        except StopIteration:
+            placeholder.rmdir()
+        except OSError:
+            # Preserve anything that cannot be proven empty.
+            pass
+        else:
+            # The encrypted vault is already restored; preserve unexpected data.
+            continue
+    return True
+
+
+@_serialized_folder_operation
 def encrypt_folder(source: str, password: str, *, keep_unlocked: bool = True) -> dict:
     """Encrypt `source` in-place using a hidden backing vault and SHA-256 verification."""
     src = normalize_input_path(source)
@@ -254,6 +446,7 @@ def encrypt_folder(source: str, password: str, *, keep_unlocked: bool = True) ->
         mount_created = True
         engine_mount(hidden, src, password)
         mounted = True
+        _wait_for_mount(src)
         _copy_contents(staging, src)
         if _walk_manifest(src) != original_manifest:
             raise VaultError(
@@ -269,35 +462,89 @@ def encrypt_folder(source: str, password: str, *, keep_unlocked: bool = True) ->
             raise VaultError('Verification failed: gocryptfs config is missing.')
         rmtree_force(staging)
         if keep_unlocked:
-            engine_mount(hidden, src, password)
-            mounted = True
+            try:
+                engine_mount(hidden, src, password)
+                mounted = True
+                _wait_for_mount(src)
+            except Exception as exc:
+                still_mounted = False
+                if mounted or is_mountpoint(src):
+                    try:
+                        engine_unmount(src, check=False, retries=3)
+                    except Exception:
+                        pass
+                    mounted = False
+                    still_mounted = is_mountpoint(src)
+                if not still_mounted:
+                    _remove_mount_dir(src)
+                _write_marker(hidden, src.name, state='locked')
+                if not still_mounted and not _path_lexists(src) and hidden.exists():
+                    try:
+                        rename_with_retry(hidden, src)
+                    except Exception as rb_exc:
+                        raise VaultError(
+                            f'{exc}\n\nRollback could not restore {src} ({rb_exc}). '
+                            f'Encrypted vault is safe at {hidden}.'
+                        ) from exc
+                elif still_mounted or _path_lexists(src):
+                    raise VaultError(
+                        f'{exc}\n\nCould not finish re-opening {src}. '
+                        f'Encrypted vault is safe at {hidden}.'
+                    ) from exc
+                raise
         else:
             _restore_cipher_in_place(src, hidden)
         return {'cipher': str(hidden if mounted else src), 'plain': str(src), 'unlocked': mounted}
-    except Exception:
-        if mounted and src.exists():
+    except Exception as exc:
+        if not (moved and _path_lexists(staging)):
+            if hidden.exists() and not is_mountpoint(src):
+                try:
+                    _write_marker(hidden, src.name, state='locked')
+                except Exception:
+                    pass
+            raise
+
+        # Always unmount before removing the backing cipher directory, and use
+        # lexists() because Path.exists() returns False on dead Dokany reparse points.
+        still_mounted = False
+        if mounted or (_path_lexists(src) and is_mountpoint(src)):
             try:
-                engine_unmount(src, check=False)
+                engine_unmount(src, check=False, retries=3)
             except Exception:
                 pass
-        if moved and staging.exists():
-            if hidden_created and hidden.exists():
-                rmtree_force(hidden)
-            if mount_created and src.exists() and not is_mountpoint(src):
-                rmtree_force(src)
-            if not src.exists():
+            still_mounted = is_mountpoint(src)
+
+        if not still_mounted and mount_created and _path_lexists(src):
+            _remove_mount_dir(src)
+
+        # Never delete the backing cipher directory if src is still mounted to it,
+        # otherwise Windows leaves a dead "Location is not available" reparse point.
+        if not still_mounted and hidden_created and hidden.exists():
+            rmtree_force(hidden)
+
+        if not still_mounted and not _path_lexists(src):
+            try:
                 rename_with_retry(staging, src)
-        elif hidden.exists() and not is_mountpoint(src):
-            try:
-                _write_marker(hidden, src.name, state='locked')
-            except Exception:
-                pass
-        raise
+            except Exception as rb_exc:
+                raise VaultError(
+                    f'{exc}\n\nRollback could not restore {staging} -> {src} ({rb_exc}). '
+                    f'Your original unencrypted files are safe in {staging}.'
+                ) from exc
+            raise
+
+        raise VaultError(
+            f'{exc}\n\nRollback could not restore {src} because it is still present or mounted. '
+            f'Your original unencrypted files are safe in {staging}.'
+        ) from exc
 
 
+@_serialized_folder_operation
 def unlock_folder(cipher_path: str, password: str) -> str:
     """Unlock a locked vault in-place, moving encrypted data to a hidden sibling directory."""
     path = normalize_input_path(cipher_path)
+    recovered_plain = plain_for_hidden_cipher(path) if is_hidden_cipher_name(path.name) else None
+    if recover_interrupted_restore(path) and recovered_plain is not None:
+        path = recovered_plain
     state = get_folder_state(path)
 
     if state in ('unlocked_inplace', 'hidden_cipher_mounted'):
@@ -312,13 +559,27 @@ def unlock_folder(cipher_path: str, password: str) -> str:
     if state == 'detached_locked':
         plain = path
         hidden = hidden_cipher_for(plain)
-        if plain.exists() and any(plain.iterdir()):
-            raise VaultError(f'Folder is not empty: {plain}')
+        if plain.exists():
+            try:
+                has_entries = any(plain.iterdir())
+            except OSError as exc:
+                raise VaultError(
+                    f'Folder path is unavailable or attached to a stale mount point: {plain} ({exc}). '
+                    'Unmount it in cppcryptfs and close programs using this folder before retrying.'
+                ) from exc
+            if has_entries:
+                raise VaultError(f'Folder is not empty: {plain}')
         plain.mkdir(mode=0o700, exist_ok=True)
         _write_marker(hidden, plain.name, state='unlocked')
         try:
             engine_mount(hidden, plain, password)
+            _wait_for_mount(plain)
         except Exception:
+            if is_mountpoint(plain):
+                try:
+                    engine_unmount(plain, check=False)
+                except Exception:
+                    pass
             _write_marker(hidden, plain.name, state='locked')
             raise
         return str(plain)
@@ -350,27 +611,46 @@ def unlock_folder(cipher_path: str, password: str) -> str:
         mount_created = True
         _write_marker(hidden, plain.name, state='unlocked')
         engine_mount(hidden, plain, password)
-    except Exception:
-        if is_mountpoint(plain):
+        _wait_for_mount(plain)
+    except Exception as exc:
+        still_mounted = False
+        if _path_lexists(plain) and is_mountpoint(plain):
             try:
-                engine_unmount(plain, check=False)
+                engine_unmount(plain, check=False, retries=3)
             except Exception:
                 pass
-        if mount_created and plain.exists() and not is_mountpoint(plain):
-            try:
-                plain.rmdir()
-            except OSError:
-                pass
+            still_mounted = is_mountpoint(plain)
+        if not still_mounted and mount_created and _path_lexists(plain):
+            _remove_mount_dir(plain)
         _write_marker(hidden, plain.name, state='locked')
-        if not plain.exists() and hidden.exists():
-            rename_with_retry(hidden, plain)
+        if not still_mounted and not _path_lexists(plain) and hidden.exists():
+            try:
+                rename_with_retry(hidden, plain)
+            except Exception as rb_exc:
+                raise VaultError(
+                    f'{exc}\n\nRollback could not restore {hidden} -> {plain} ({rb_exc}). '
+                    f'Encrypted vault is safe at {hidden}.'
+                ) from exc
+        elif still_mounted or _path_lexists(plain):
+            raise VaultError(
+                f'{exc}\n\nRollback could not restore {plain} because it is still present or mounted. '
+                f'Encrypted vault is safe at {hidden}.'
+            ) from exc
         raise
     return str(plain)
 
 
+@_serialized_folder_operation
 def lock_folder(plain_path: str) -> str:
     """Unmount and lock an unlocked vault without asking for a password."""
     path = normalize_input_path(plain_path)
+    recovered_plain = plain_for_hidden_cipher(path) if is_hidden_cipher_name(path.name) else None
+    if recover_interrupted_restore(path):
+        return str(recovered_plain or path)
+    if is_hidden_cipher_name(path.name):
+        plain = plain_for_hidden_cipher(path)
+        if plain is not None:
+            path = plain
     state = get_folder_state(path)
 
     if state in ('hidden_cipher_mounted', 'hidden_cipher_unmounted'):

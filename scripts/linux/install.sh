@@ -6,13 +6,15 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 SKIP_DEPS=0
 DRY_RUN=0
 VERIFY_ONLY=0
+REPAIR=0
 for arg in "$@"; do
     case "$arg" in
         --skip-deps) SKIP_DEPS=1 ;;
         --dry-run)   DRY_RUN=1 ;;
         --verify)    VERIFY_ONLY=1 ;;
+        --repair)   REPAIR=1 ;;
         -h|--help)
-            echo "Usage: install.sh [--skip-deps] [--dry-run] [--verify]"
+            echo "Usage: install.sh [--skip-deps] [--dry-run] [--verify] [--repair]"
             exit 0
             ;;
         *)
@@ -22,14 +24,22 @@ for arg in "$@"; do
     esac
 done
 
+XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+APP_BIN="$HOME/.local/bin/foldervault"
+APP_LIB="$HOME/.local/lib/foldervault"
+APP_DESKTOP="$XDG_DATA_HOME/applications/io.github.foldervault.FolderVault.desktop"
+
+has_manager() { command -v "$1" >/dev/null 2>&1; }
+
 verify_install() {
     local passed=0
     local warned=0
     local failed=0
     local py_bin
     py_bin="$(command -v python3 || command -v python || true)"
-    local bin_path="$HOME/.local/bin/foldervault"
-    local lib_dir="$HOME/.local/lib/foldervault"
+    local bin_path="$APP_BIN"
+    local lib_dir="$APP_LIB"
 
     pass() { printf '  [PASS] %s\n' "$1"; passed=$((passed + 1)); }
     warn() { printf '  [WARN] %s\n' "$1"; warned=$((warned + 1)); }
@@ -98,7 +108,7 @@ PY
     fi
 
     # Desktop entry
-    local desktop_file="$HOME/.local/share/applications/io.github.foldervault.FolderVault.desktop"
+    local desktop_file="$APP_DESKTOP"
     if [ -f "$desktop_file" ]; then
         pass "Desktop entry installed ($desktop_file)"
         if command -v desktop-file-validate >/dev/null 2>&1; then
@@ -113,52 +123,54 @@ PY
     fi
 
     # File-manager integrations
-    if [ -f "$HOME/.local/share/nautilus-python/extensions/foldervault.py" ]; then
-        pass "Nautilus extension installed"
-    else
-        fail "Nautilus extension missing"
-    fi
-
-    local dolphin_file="$HOME/.local/share/kio/servicemenus/foldervault.desktop"
-    if [ -f "$dolphin_file" ]; then
-        pass "Dolphin Plasma 6 service menu installed"
-        if grep -q '__BIN__' "$dolphin_file"; then
-            fail "Dolphin service menu contains unsubstituted __BIN__ placeholder"
-        fi
-    else
-        fail "Dolphin Plasma 6 service menu missing"
-    fi
-
-    if [ -d "$HOME/.local/share/kservices5" ] || command -v dolphin >/dev/null 2>&1; then
-        if [ -f "$HOME/.local/share/kservices5/ServiceMenus/foldervault.desktop" ]; then
-            pass "Dolphin Plasma 5 service menu installed"
+    if has_manager nautilus; then
+        if [ -f "$XDG_DATA_HOME/nautilus-python/extensions/foldervault.py" ]; then
+            pass "Nautilus extension installed"
         else
-            fail "Dolphin Plasma 5 service menu missing"
+            fail "Nautilus extension missing"
         fi
+    else
+        printf '  [SKIP] Nautilus is not installed\n'
     fi
 
-    if command -v nemo >/dev/null 2>&1 || [ -d "$HOME/.local/share/nemo-python" ]; then
-        if [ -f "$HOME/.local/share/nemo-python/extensions/foldervault.py" ]; then
+    local dolphin_file="$XDG_DATA_HOME/kio/servicemenus/foldervault.desktop"
+    if has_manager dolphin; then
+        if [ -f "$dolphin_file" ]; then
+            pass "Dolphin service menu installed"
+            if grep -q '__BIN__' "$dolphin_file"; then
+                fail "Dolphin service menu contains unsubstituted __BIN__ placeholder"
+            fi
+        else
+            fail "Dolphin service menu missing"
+        fi
+    else
+        printf '  [SKIP] Dolphin is not installed\n'
+    fi
+
+    if has_manager nemo; then
+        if [ -f "$XDG_DATA_HOME/nemo-python/extensions/foldervault.py" ]; then
             pass "Nemo extension installed"
         else
             fail "Nemo extension missing"
         fi
     fi
 
-    if command -v caja >/dev/null 2>&1 || [ -d "$HOME/.local/share/caja-python" ]; then
-        if [ -f "$HOME/.local/share/caja-python/extensions/foldervault.py" ]; then
+    if has_manager caja; then
+        if [ -f "$XDG_DATA_HOME/caja-python/extensions/foldervault.py" ]; then
             pass "Caja extension installed"
         else
             fail "Caja extension missing"
         fi
     fi
 
-    if command -v thunar >/dev/null 2>&1 || [ -f "$HOME/.config/thunar/uca.xml" ]; then
-        if [ -f "$HOME/.config/thunar/uca.xml" ] && grep -q 'foldervault-toggle' "$HOME/.config/thunar/uca.xml"; then
+    if has_manager thunar; then
+        if [ -f "$XDG_CONFIG_HOME/thunar/uca.xml" ] && grep -q 'foldervault-toggle' "$XDG_CONFIG_HOME/thunar/uca.xml"; then
             pass "Thunar custom action registered"
         else
-            fail "Thunar custom action missing in ~/.config/thunar/uca.xml"
+            fail "Thunar custom action missing"
         fi
+    else
+        printf '  [SKIP] Thunar is not installed\n'
     fi
 
     case ":$PATH:" in
@@ -198,11 +210,21 @@ except Exception:
     import tkinter  # fallback GUI
 PY
 
-BIN_PATH="$HOME/.local/bin/foldervault"
-install -d "$HOME/.local/bin" "$HOME/.local/lib/foldervault" "$HOME/.local/share/applications"
-rm -rf "$HOME/.local/lib/foldervault"
-cp -r "$REPO_ROOT/foldervault" "$HOME/.local/lib/foldervault"
-find "$HOME/.local/lib/foldervault" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+BIN_PATH="$APP_BIN"
+install -d "$HOME/.local/bin" "$(dirname "$APP_LIB")" "$XDG_DATA_HOME/applications"
+stage_lib="${APP_LIB}.install-$$"
+backup_lib="${APP_LIB}.previous-$$"
+rm -rf -- "$stage_lib" "$backup_lib"
+cp -r "$REPO_ROOT/foldervault" "$stage_lib"
+find "$stage_lib" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+if [ -d "$APP_LIB" ]; then mv -- "$APP_LIB" "$backup_lib"; fi
+if mv -- "$stage_lib" "$APP_LIB"; then
+    rm -rf -- "$backup_lib"
+else
+    [ ! -d "$backup_lib" ] || mv -- "$backup_lib" "$APP_LIB"
+    echo 'Could not activate the new package; restored the previous application files.' >&2
+    exit 1
+fi
 
 cat > "$BIN_PATH" <<EOF
 #!/usr/bin/env bash
@@ -213,7 +235,7 @@ chmod +x "$BIN_PATH"
 
 # Remove legacy desktop filename if present so notifications match the app_id.
 rm -f "$HOME/.local/share/applications/foldervault.desktop"
-cat > "$HOME/.local/share/applications/io.github.foldervault.FolderVault.desktop" <<EOF
+cat > "$APP_DESKTOP" <<EOF
 [Desktop Entry]
 Name=FolderVault
 Comment=FolderVault - encrypt, unlock, and lock folders with gocryptfs
@@ -228,47 +250,49 @@ EOF
 configured=()
 
 # Nautilus (GNOME Files)
-install -d "$HOME/.local/share/nautilus-python/extensions"
-install -m 644 "$REPO_ROOT/integrations/nautilus/foldervault.py" "$HOME/.local/share/nautilus-python/extensions/foldervault.py"
-configured+=("Nautilus")
+if has_manager nautilus; then
+    install -d "$XDG_DATA_HOME/nautilus-python/extensions"
+    install -m 644 "$REPO_ROOT/integrations/nautilus/foldervault.py" "$XDG_DATA_HOME/nautilus-python/extensions/foldervault.py"
+    configured+=("Nautilus")
+fi
 
 # Dolphin (KDE Plasma 6 and legacy Plasma 5)
-install -d "$HOME/.local/share/kio/servicemenus"
-"$PYTHON_BIN" - "$REPO_ROOT/integrations/dolphin/foldervault.desktop" "$HOME/.local/share/kio/servicemenus/foldervault.desktop" "$BIN_PATH" <<'PY'
+if has_manager dolphin; then
+install -d "$XDG_DATA_HOME/kio/servicemenus"
+"$PYTHON_BIN" - "$REPO_ROOT/integrations/dolphin/foldervault.desktop" "$XDG_DATA_HOME/kio/servicemenus/foldervault.desktop" "$BIN_PATH" <<'PY'
 import sys
 from pathlib import Path
 src, dst, bin_path = map(Path, sys.argv[1:4])
 text = src.read_text(encoding='utf-8').replace('__BIN__', str(bin_path))
 dst.write_text(text, encoding='utf-8')
 PY
-chmod 755 "$HOME/.local/share/kio/servicemenus/foldervault.desktop"
-if [ -d "$HOME/.local/share/kservices5" ] || command -v dolphin >/dev/null 2>&1; then
-    install -d "$HOME/.local/share/kservices5/ServiceMenus"
-    install -m 755 "$HOME/.local/share/kio/servicemenus/foldervault.desktop" "$HOME/.local/share/kservices5/ServiceMenus/foldervault.desktop"
-fi
+chmod 755 "$XDG_DATA_HOME/kio/servicemenus/foldervault.desktop"
+install -d "$XDG_DATA_HOME/kservices5/ServiceMenus"
+install -m 755 "$XDG_DATA_HOME/kio/servicemenus/foldervault.desktop" "$XDG_DATA_HOME/kservices5/ServiceMenus/foldervault.desktop"
 if command -v kbuildsycoca6 >/dev/null 2>&1; then
     kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
 elif command -v kbuildsycoca5 >/dev/null 2>&1; then
     kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
 fi
 configured+=("Dolphin")
+fi
 
 # Nemo (Cinnamon)
-if command -v nemo >/dev/null 2>&1 || [ -d "$HOME/.local/share/nemo-python" ]; then
-    install -d "$HOME/.local/share/nemo-python/extensions"
-    install -m 644 "$REPO_ROOT/integrations/nemo/foldervault.py" "$HOME/.local/share/nemo-python/extensions/foldervault.py"
+if has_manager nemo; then
+    install -d "$XDG_DATA_HOME/nemo-python/extensions"
+    install -m 644 "$REPO_ROOT/integrations/nemo/foldervault.py" "$XDG_DATA_HOME/nemo-python/extensions/foldervault.py"
     configured+=("Nemo")
 fi
 
 # Caja (MATE)
-if command -v caja >/dev/null 2>&1 || [ -d "$HOME/.local/share/caja-python" ]; then
-    install -d "$HOME/.local/share/caja-python/extensions"
-    install -m 644 "$REPO_ROOT/integrations/caja/foldervault.py" "$HOME/.local/share/caja-python/extensions/foldervault.py"
+if has_manager caja; then
+    install -d "$XDG_DATA_HOME/caja-python/extensions"
+    install -m 644 "$REPO_ROOT/integrations/caja/foldervault.py" "$XDG_DATA_HOME/caja-python/extensions/foldervault.py"
     configured+=("Caja")
 fi
 
 # Thunar (XFCE)
-if command -v thunar >/dev/null 2>&1 || [ -f "$HOME/.config/thunar/uca.xml" ]; then
+if has_manager thunar; then
     "$PYTHON_BIN" "$REPO_ROOT/integrations/thunar/install_action.py" "$BIN_PATH"
     configured+=("Thunar")
 fi

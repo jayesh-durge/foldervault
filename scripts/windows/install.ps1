@@ -10,23 +10,45 @@ $ErrorActionPreference = "Stop"
 $InstallDir = Join-Path $env:LOCALAPPDATA "FolderVault"
 $RegKey = "HKCU:\Software\Classes\Directory\shell\FolderVault"
 
-function Find-PythonGui {
-    $pw = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
-    if ($pw) { return $pw }
-    $py = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
-    if (-not $py) { $py = (Get-Command python -ErrorAction SilentlyContinue).Source }
-    if ($py) {
-        $candidate = Join-Path (Split-Path $py) "pythonw.exe"
-        if (Test-Path $candidate) { return $candidate }
-        return $py
+function Test-RealPython([string]$ExePath) {
+    if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { return $false }
+    try {
+        & $ExePath -B -c "import sys; sys.exit(0)" 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+function Find-PythonCli {
+    foreach ($name in @("python.exe", "python")) {
+        $cmds = Get-Command $name -All -ErrorAction SilentlyContinue
+        foreach ($cmd in $cmds) {
+            if ($cmd.Source -and (Test-RealPython $cmd.Source)) { return $cmd.Source }
+        }
+    }
+    $pyLauncher = Get-Command py.exe -ErrorAction SilentlyContinue
+    if ($pyLauncher) {
+        try {
+            $resolved = (& $pyLauncher.Source -3 -B -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
+            if ($resolved -and (Test-RealPython $resolved.Trim())) { return $resolved.Trim() }
+        } catch {}
     }
     return $null
 }
 
-function Find-PythonCli {
-    $py = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
-    if (-not $py) { $py = (Get-Command python -ErrorAction SilentlyContinue).Source }
-    return $py
+function Find-PythonGui {
+    $py = Find-PythonCli
+    if ($py) {
+        $sibling = Join-Path (Split-Path $py -Parent) "pythonw.exe"
+        if (Test-Path -LiteralPath $sibling -PathType Leaf) { return $sibling }
+        return $py
+    }
+    $cmds = Get-Command pythonw.exe -All -ErrorAction SilentlyContinue
+    foreach ($cmd in $cmds) {
+        if ($cmd.Source -and ($cmd.Source -notlike "*\WindowsApps\*")) { return $cmd.Source }
+    }
+    return $null
 }
 
 function Find-CppcryptfsCtlLocal {
@@ -179,9 +201,10 @@ if ($Uninstall) {
 
 if (-not $SkipDeps) {
     $DepsScript = Join-Path $PSScriptRoot "install_deps.ps1"
-    & $DepsScript -DryRun:$DryRun
-    if ($LASTEXITCODE -ne 0 -and -not $DryRun) {
-        Write-Warning "Dependency installation finished with warnings or errors; continuing setup."
+    & $DepsScript
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host 'Install the missing dependencies listed above, then rerun setup.'
+        exit 1
     }
     if (-not $DryRun) {
         $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")

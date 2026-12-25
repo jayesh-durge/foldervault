@@ -95,20 +95,20 @@ def get_menu_actions(path: str):
     if is_hidden_cipher_name(name) and is_vault_cipher(norm):
         plain = plain_for_hidden_cipher(norm)
         if _is_mountpoint(plain):
-            return [('lock', 'Lock with FolderVault', 'Lock and hide the decrypted folder')]
-        return [('unlock', 'Unlock with FolderVault', 'Decrypt and show this folder')]
+            return [('lock', 'Lock Folder', 'Lock and hide the decrypted folder')]
+        return [('unlock', 'Unlock Folder', 'Decrypt and show this folder')]
     if is_vault_cipher(norm):
-        return [('unlock', 'Unlock with FolderVault', 'Decrypt and replace with unlocked folder')]
+        return [('unlock', 'Unlock Folder', 'Decrypt and replace with unlocked folder')]
     if is_vault_cipher(hidden):
         if _is_mountpoint(norm):
-            return [('lock', 'Lock with FolderVault', 'Lock this folder without asking for password')]
+            return [('lock', 'Lock Folder', 'Lock this folder without asking for password')]
         return [
-            ('unlock', 'Unlock with FolderVault', 'Decrypt and show this folder'),
-            ('lock', 'Lock with FolderVault', 'Restore locked folder without asking for password'),
+            ('unlock', 'Unlock Folder', 'Decrypt and show this folder'),
+            ('lock', 'Lock Folder', 'Restore locked folder without asking for password'),
         ]
     if norm.endswith(LEGACY_SUFFIX) and is_vault_cipher(norm[:-len(LEGACY_SUFFIX)]):
-        return [('lock', 'Lock with FolderVault', 'Unmount and lock this encrypted folder')]
-    return [('encrypt', 'Encrypt with FolderVault…', 'Encrypt this folder with a password')]
+        return [('lock', 'Lock Folder', 'Unmount and lock this encrypted folder')]
+    return [('encrypt', 'Lock Folder', 'Set a password and protect this folder')]
 
 
 def launch_action(action: str, path: str):

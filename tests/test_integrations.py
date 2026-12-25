@@ -170,6 +170,14 @@ class TestPythonFileManagerExtensions(unittest.TestCase):
                         launched.clear()
                         items = call([_FakeItem(target)])
                         self.assertEqual(
+                            [i.label for i in items],
+                            [
+                                'Lock Folder' if a in ('encrypt', 'lock') else 'Unlock Folder'
+                                for a in expected_actions
+                            ],
+                            f'{mod_name} label mismatch on {target.name}',
+                        )
+                        self.assertEqual(
                             [i.name for i in items],
                             [f'FolderVault::{a.title()}' for a in expected_actions],
                             f'{mod_name} mismatch on {target.name}',
@@ -242,6 +250,7 @@ class TestDolphinAndThunarAndWindows(unittest.TestCase):
             env = os.environ.copy()
             env['HOME'] = fake_home
             env['USERPROFILE'] = fake_home
+            env['XDG_CONFIG_HOME'] = str(Path(fake_home) / '.config')
             bin_with_spaces = '/home/test user/.local/bin/foldervault'
             for _ in range(3):
                 subprocess.run(
@@ -289,13 +298,12 @@ class TestDolphinAndThunarAndWindows(unittest.TestCase):
         self.assertIn('`"%1`"', install_ps1)
         self.assertIn('[switch]$Verify', install_ps1)
         self.assertIn('function Invoke-Verify', install_ps1)
-        self.assertIn('dokany2', deps_ps1)
-        self.assertNotIn('"dokany"', deps_ps1)
+        self.assertIn("Version='2.3.1.1000'", deps_ps1)
+        for forbidden in ('Invoke-WebRequest', 'Invoke-RestMethod', 'winget', 'choco', 'scoop', 'Start-Process'):
+            self.assertNotIn(forbidden, deps_ps1)
+        self.assertNotIn('releases/latest', deps_ps1)
         self.assertNotIn('WinFsp', deps_ps1)
         self.assertNotIn('WinFsp', install_ps1)
-        self.assertIn('bailey27/cppcryptfs/releases/latest', deps_ps1)
-        self.assertIn('dokan-dev/dokany/releases/latest', deps_ps1)
-        self.assertIn('cppcryptfs.exe', deps_ps1)
         # Ensure no accidental $var: PowerShell drive-qualifier interpolation (except $env:).
         import re
         for name, content in (('install.ps1', install_ps1), ('install_deps.ps1', deps_ps1)):
@@ -317,13 +325,14 @@ class TestInstallers(unittest.TestCase):
             (fake_home / '.profile').write_text('# existing\n', encoding='utf-8')
             fake_bin = Path(td) / 'fakebin'
             fake_bin.mkdir()
-            for tool in ('gocryptfs', 'fusermount3', 'dolphin', 'nemo', 'caja', 'thunar'):
+            for tool in ('gocryptfs', 'fusermount3', 'nautilus', 'dolphin', 'nemo', 'caja', 'thunar'):
                 stub = fake_bin / tool
                 stub.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
                 stub.chmod(0o755)
 
             env = os.environ.copy()
             env['HOME'] = str(fake_home)
+            env['XDG_CONFIG_HOME'] = str(fake_home / '.config')
             env['PATH'] = f'{fake_bin}:/usr/bin:/bin'
             res = subprocess.run(
                 ['bash', str(REPO_ROOT / 'scripts/linux/install.sh'), '--skip-deps'],

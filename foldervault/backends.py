@@ -7,6 +7,7 @@ Supported engines:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -36,7 +37,7 @@ def set_hidden(path: Path) -> None:
 
 
 def windows_norm(path_str: str) -> str:
-    return os.path.normcase(os.path.normpath(path_str)).rstrip('\\/')
+    return os.path.normcase(os.path.normpath(path_str.strip())).replace('/', '\\').lower().rstrip('\\')
 
 
 def _cppcryptfs_candidates() -> list[Path]:
@@ -93,10 +94,10 @@ def _start_cppcryptfs_daemon() -> bool:
         'stderr': subprocess.DEVNULL,
     }
     if IS_WINDOWS:
+        # DETACHED_PROCESS and CREATE_NO_WINDOW conflict in Win32 CreateProcessW.
         kwargs['creationflags'] = (
             getattr(subprocess, 'DETACHED_PROCESS', 0)
             | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
-            | getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         )
     try:
         subprocess.Popen([gui, '--tray'], **kwargs)
@@ -105,7 +106,33 @@ def _start_cppcryptfs_daemon() -> bool:
     return True
 
 
-def _run_cppcryptfsctl(args, *, password: str | None = None, check: bool = True, _retried: bool = False):
+def _windows_list_contains(stdout: str, target: str) -> bool:
+    """Return True only when `cppcryptfsctl --list` shows `target` as mounted.
+
+    `cppcryptfsctl --list` prints available (unmounted) drive letters and folder
+    slots as a bare path (e.g. `X:` or `C:\\Users\\alice\\Downloads\\tester`),
+    and actively mounted vaults with the backing cipher path after whitespace
+    (e.g. `C:\\Users\\alice\\Downloads\\tester C:\\...\\.tester.foldervault`).
+    """
+    norm_target = windows_norm(target)
+    if not norm_target:
+        return False
+    pattern = re.compile(r'^' + re.escape(norm_target) + r'\\?\s+\S')
+    for line in (stdout or '').splitlines():
+        norm_line = line.strip().lower().replace('/', '\\')
+        if norm_line and pattern.search(norm_line):
+            return True
+    return False
+
+
+def _run_cppcryptfsctl(
+    args,
+    *,
+    password: str | None = None,
+    check: bool = True,
+    auto_start: bool = True,
+    _retried: bool = False,
+):
     cmd = [find_engine(), *args]
     kwargs: dict = {'text': True, 'stdout': subprocess.PIPE, 'stderr': subprocess.PIPE}
     if IS_WINDOWS:
@@ -118,18 +145,27 @@ def _run_cppcryptfsctl(args, *, password: str | None = None, check: bool = True,
         p = subprocess.run(cmd, stdin=subprocess.DEVNULL, **kwargs)
 
     # Exit code 2 means cppcryptfsctl could not reach the running cppcryptfs.exe named pipe.
-    if p.returncode == 2 and not _retried and IS_WINDOWS:
+    if p.returncode == 2 and auto_start and not _retried and IS_WINDOWS:
         if _start_cppcryptfs_daemon():
             for delay in (0.3, 0.5, 0.8, 1.2):
                 time.sleep(delay)
-                probe = _run_cppcryptfsctl(args, password=password, check=False, _retried=True)
+                probe = _run_cppcryptfsctl(
+                    args,
+                    password=password,
+                    check=False,
+                    auto_start=False,
+                    _retried=True,
+                )
                 if probe.returncode != 2:
                     if check and probe.returncode:
                         raise VaultError((probe.stderr or probe.stdout or 'cppcryptfsctl failed').strip())
                     return probe
 
     if check and p.returncode:
-        raise VaultError((p.stderr or p.stdout or 'cppcryptfsctl failed').strip())
+        msg = (p.stderr or p.stdout or '').strip()
+        if not msg and p.returncode == 2:
+            msg = 'Could not connect to cppcryptfs.exe (exit code 2). Start cppcryptfs.exe and try again.'
+        raise VaultError(msg or 'cppcryptfsctl failed')
     return p
 
 
@@ -195,7 +231,7 @@ def engine_unmount(plain: Path, *, check: bool = True, retries: int = 5):
             except OSError:
                 pass
 
-    attempts = max(1, retries) if check else 1
+    attempts = max(1, retries)
     delays = (0.15, 0.25, 0.4, 0.6, 0.8)
     last = None
     for attempt in range(attempts):
@@ -210,15 +246,15 @@ def engine_unmount(plain: Path, *, check: bool = True, retries: int = 5):
                 text=True,
             )
         last = p
-        if p.returncode == 0 or not is_mountpoint(plain):
+        if not is_mountpoint(plain):
             return p
         if attempt < attempts - 1:
             time.sleep(delays[min(attempt, len(delays) - 1)])
 
-    if check and last is not None and last.returncode:
-        msg = (last.stderr or last.stdout or '').strip()
+    if check and last is not None:
+        msg = (last.stderr or last.stdout or '').strip() if last.returncode else ''
         if not msg:
-            msg = 'Could not unmount. Close files using this folder and try again.'
+            msg = f'Unmount did not complete: {plain} is still mounted. Close files using this folder and try again.'
         raise VaultError(msg)
     return last
 
@@ -269,22 +305,30 @@ def _linux_mountinfo_contains(path: Path) -> bool:
 
 def is_mountpoint(path: Path) -> bool:
     """Return True if `path` is currently mounted (including stale FUSE mounts)."""
+    if IS_WINDOWS:
+        # Drive roots (e.g. C:\) are checked directly; for folder mount points,
+        # prefer `cppcryptfsctl --list` because a stale Dokany reparse point can
+        # still look like a mount point to os.path.ismount() after unmounting.
+        if path == path.parent:
+            try:
+                return os.path.ismount(path)
+            except OSError:
+                return False
+        try:
+            p = _run_cppcryptfsctl(['--list'], check=False, auto_start=False)
+            if p.returncode == 0:
+                return _windows_list_contains(p.stdout or '', str(path.absolute()))
+        except Exception:
+            pass
+        try:
+            return os.path.ismount(path)
+        except OSError:
+            return False
     try:
         if os.path.ismount(path):
             return True
     except OSError:
         pass
-    if IS_WINDOWS:
-        try:
-            target = windows_norm(str(path.absolute()))
-            p = _run_cppcryptfsctl(['--list'], check=False)
-            if p.returncode == 0:
-                for line in (p.stdout or '').splitlines():
-                    if target and target in windows_norm(line):
-                        return True
-        except Exception:
-            pass
-        return False
     return _linux_mountinfo_contains(path)
 
 
