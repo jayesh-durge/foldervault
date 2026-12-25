@@ -72,11 +72,35 @@ def _lock_identity(raw: str | Path) -> tuple[Path, str]:
     return path.parent, digest
 
 
+def _operation_lock_dir() -> Path:
+    """Return a private per-user directory for cross-process operation locks."""
+    if IS_WINDOWS:
+        base = os.environ.get('LOCALAPPDATA') or str(Path.home() / 'AppData' / 'Local')
+        lock_dir = Path(base) / 'FolderVault' / 'locks'
+    else:
+        runtime = os.environ.get('XDG_RUNTIME_DIR')
+        if runtime and os.path.isabs(runtime) and os.path.isdir(runtime) and not os.path.islink(runtime):
+            base_dir = Path(runtime)
+        else:
+            cache = os.environ.get('XDG_CACHE_HOME')
+            base_dir = Path(cache) if cache and os.path.isabs(cache) else Path.home() / '.cache'
+        lock_dir = base_dir / 'foldervault' / 'locks'
+    if lock_dir.is_symlink():
+        raise VaultError(f'Refusing to use symlinked lock directory: {lock_dir}')
+    try:
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        if not IS_WINDOWS:
+            os.chmod(lock_dir, 0o700)
+    except OSError as exc:
+        raise VaultError(f'Cannot create folder operation lock directory {lock_dir}: {exc}') from exc
+    return lock_dir
+
+
 @contextmanager
 def _folder_operation_lock(raw: str | Path):
-    """Nonblocking process lock stored beside, never inside, the renamed folder."""
-    parent, digest = _lock_identity(raw)
-    key = str(parent / digest)
+    """Nonblocking process lock stored in a private per-user lock directory."""
+    _parent, digest = _lock_identity(raw)
+    key = digest
     held = getattr(_operation_locks, 'held', None)
     if held is None:
         held = _operation_locks.held = {}
@@ -88,14 +112,14 @@ def _folder_operation_lock(raw: str | Path):
             held[key][1] -= 1
         return
 
-    lock_path = parent / f'.foldervault-operation-{digest}.lock'
+    lock_dir = _operation_lock_dir()
+    lock_path = lock_dir / f'.foldervault-operation-{digest}.lock'
     open_flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
     try:
         fd = os.open(lock_path, open_flags, 0o600)
         lock_file = os.fdopen(fd, 'r+b')
     except OSError as exc:
-        raise VaultError(f'Cannot create folder operation lock beside {parent}: {exc}') from exc
-    set_hidden(lock_path)
+        raise VaultError(f'Cannot create folder operation lock in {lock_dir}: {exc}') from exc
     try:
         if os.name == 'nt':
             import msvcrt

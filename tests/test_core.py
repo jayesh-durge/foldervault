@@ -698,6 +698,8 @@ class TestVaultLifecycle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             folder = Path(td) / 'Docs'
             folder.mkdir()
+            lock_root = Path(td) / 'locks-home'
+            lock_root.mkdir()
             child = (
                 'import sys,time; from foldervault.core import _folder_operation_lock; '
                 'from pathlib import Path; '
@@ -705,24 +707,33 @@ class TestVaultLifecycle(unittest.TestCase):
                 'exec("with _folder_operation_lock(Path(sys.argv[1])):\\n '
                 ' print(\\"LOCKED\\",flush=True); time.sleep(30)")'
             )
+            env_overrides = {
+                'LOCALAPPDATA': str(lock_root),
+                'XDG_RUNTIME_DIR': str(lock_root),
+                'XDG_CACHE_HOME': str(lock_root),
+            }
             env = dict(os.environ)
+            env.update(env_overrides)
             env['PYTHONPATH'] = str(Path(__file__).resolve().parents[1])
-            first = subprocess.Popen(
-                [sys.executable, '-B', '-c', child, str(folder)], env=env,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
-            try:
-                self.assertEqual(first.stdout.readline().strip(), 'LOCKED')
-                with self.assertRaisesRegex(backends.VaultError, 'operation is active'):
-                    with core._folder_operation_lock(folder):
-                        pass
-            finally:
-                first.kill()
-                first.wait(timeout=5)
-                first.stdout.close()
-                first.stderr.close()
-            with core._folder_operation_lock(folder):
-                self.assertTrue(True)
+            with mock.patch.dict(os.environ, env_overrides):
+                first = subprocess.Popen(
+                    [sys.executable, '-B', '-c', child, str(folder)], env=env,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                try:
+                    self.assertEqual(first.stdout.readline().strip(), 'LOCKED')
+                    with self.assertRaisesRegex(backends.VaultError, 'operation is active'):
+                        with core._folder_operation_lock(folder):
+                            pass
+                finally:
+                    first.kill()
+                    first.wait(timeout=5)
+                    first.stdout.close()
+                    first.stderr.close()
+                with core._folder_operation_lock(folder):
+                    self.assertEqual(list(Path(td).glob('.foldervault-operation-*.lock')), [])
+                lock_files = list(lock_root.rglob('.foldervault-operation-*.lock'))
+                self.assertEqual(len(lock_files), 1)
 
     def test_interrupted_lock_recovery_preserves_non_empty_destination(self) -> None:
         with tempfile.TemporaryDirectory() as td:

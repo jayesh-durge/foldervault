@@ -259,7 +259,7 @@ To build a Python package distribution from `pyproject.toml`, use any PEP 517 bu
 - **Password transport**: Passwords are never passed via command-line arguments, environment variables, or marker files. On Linux they are sent over an inherited pipe file descriptor (`-passfile /proc/self/fd/<fd>`); on Windows they are written to `cppcryptfsctl.exe` stdin. Embedded `\n`, `\r`, and `\0` characters are rejected to prevent silent truncation.
 - **Data while unlocked**: Decrypted files are mounted normally and accessible to the logged-in user and any process running under that user account. FolderVault protects data at rest, not against a compromised active session.
 - **Marker and path safety**: `.foldervault.json` is treated as untrusted input. Both `core.py` and `menu.py` require a JSON object and validate `name` / `mountpoint` as single safe path components without separators or traversal segments.
-- **Symlinks and private files**: Source symlinks are rejected during migration. Lock files (`0o600` with `O_NOFOLLOW` on POSIX) and Linux launcher logs (`~/.cache/foldervault`, `0o700` dir / `0o600` file) avoid exposing metadata to other local users.
+- **Symlinks and private files**: Source symlinks are rejected during migration. Lock files (`0o600` with `O_NOFOLLOW` on POSIX, stored in a private per-user lock directory rather than beside your folders) and Linux launcher logs (`~/.cache/foldervault`, `0o700` dir / `0o600` file) avoid exposing metadata to other local users.
 - **Independent backups**: No tool eliminates all risk of data loss from power failure, driver crashes, or forgotten passwords. Test with disposable folders first and keep independent backups of important data.
 
 ## Troubleshooting
@@ -272,7 +272,7 @@ To build a Python package distribution from `pyproject.toml`, use any PEP 517 bu
   - Verify Dokany 2.3.x is installed and Windows was restarted afterward.
   - Keep vaults on a local NTFS volume (not FAT32/exFAT or cloud-synced placeholder folders).
   - Run `cppcryptfsctl.exe --list` to check for stale mounts and inspect `%LOCALAPPDATA%\FolderVault\launcher.log`.
-- **Stale `.foldervault-operation-<hash>.lock` files**: Empty sibling lock files are kept intentionally to preserve cross-process inode locking semantics. Removing them while no FolderVault process is running is harmless.
+- **Old `.foldervault-operation-<hash>.lock` files beside folders**: Earlier versions created empty sibling lock files beside encrypted folders. Newer versions store locks privately in `%LOCALAPPDATA%\FolderVault\locks` (Windows) or `$XDG_RUNTIME_DIR/foldervault/locks` / `~/.cache/foldervault/locks` (Linux). Any old sibling lock files left from earlier versions can be safely deleted when no FolderVault process is running.
 
 ## Uninstallation
 
