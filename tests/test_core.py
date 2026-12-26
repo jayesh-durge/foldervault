@@ -605,6 +605,7 @@ class TestVaultLifecycle(unittest.TestCase):
             with (
                 mock.patch.object(core, 'is_mountpoint', return_value=False),
                 mock.patch.object(core, 'engine_mount'),
+                mock.patch.object(core, '_wait_for_mount'),
                 mock.patch.object(core, 'set_hidden'),
             ):
                 core.unlock_folder(str(cipher), 'correcthorse')
@@ -613,7 +614,10 @@ class TestVaultLifecycle(unittest.TestCase):
     def test_rejects_non_local_file_uri_and_unsafe_passwords(self) -> None:
         with self.assertRaisesRegex(backends.VaultError, 'non-local file URI'):
             core.normalize_input_path('file://attacker.example/tmp/vault')
-        self.assertEqual(core.normalize_input_path('file://localhost/tmp/vault'), Path('/tmp/vault'))
+        if os.name == 'nt':
+            self.assertEqual(core.normalize_input_path('file://localhost/C:/tmp/vault'), Path(r'C:\tmp\vault'))
+        else:
+            self.assertEqual(core.normalize_input_path('file://localhost/tmp/vault'), Path('/tmp/vault'))
         for bad_pw in ('', 'short', 'line1\nline2', 'line1\rline2', 'nul\0byte123'):
             self.assertIsNotNone(core.validate_new_password(bad_pw))
         self.assertIsNone(core.validate_new_password('validpass'))
@@ -933,7 +937,7 @@ class TestUnmountAndWindowsBackend(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, b'', b'')
 
         cipher = Path(r'C:\Vault data')
-        plain = Path('R:\\')
+        plain = Path(r'C:\Vault mount')
         with (
             mock.patch.object(backends, 'IS_WINDOWS', True),
             mock.patch.object(backends, 'find_engine', return_value=r'C:\cppcryptfs\cppcryptfsctl.exe'),
@@ -1139,6 +1143,12 @@ class TestUnmountAndWindowsBackend(unittest.TestCase):
                 backends._run_cppcryptfsctl(['--mount=a', '--drive=b'], check=True)
 
     def test_windows_decodes_utf16le_cppcryptfsctl_output(self) -> None:
+        from pathlib import PureWindowsPath
+
+        class _FakeWinPath(PureWindowsPath):
+            def absolute(self):
+                return self
+
         raw_list = (
             'A:\r\n'
             'C:\\Users\\jayes\\Downloads\\tester\r\n'
@@ -1153,8 +1163,8 @@ class TestUnmountAndWindowsBackend(unittest.TestCase):
                 return_value=subprocess.CompletedProcess(['ctl'], 0, raw_list, b''),
             ),
         ):
-            self.assertFalse(backends.is_mountpoint(Path(r'C:\Users\jayes\Downloads\tester')))
-            self.assertTrue(backends.is_mountpoint(Path(r'C:\Users\café\Docs')))
+            self.assertFalse(backends.is_mountpoint(_FakeWinPath(r'C:\Users\jayes\Downloads\tester')))
+            self.assertTrue(backends.is_mountpoint(_FakeWinPath(r'C:\Users\café\Docs')))
 
         raw_err = 'Password incorrect.'.encode('utf-16-le')
         with (

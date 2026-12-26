@@ -301,10 +301,9 @@ class TestPythonFileManagerExtensions(unittest.TestCase):
             (theme.APP_NAME, 'Locked: /tmp/Docs'),
         ])
 
-        # Verify GTK4 SVG eye builder produces valid eye and eye-off SVGs.
-        from foldervault.ui import gtk as gtk_mod
-        svg_hidden = gtk_mod._build_eye_svg(False).decode('utf-8')
-        svg_shown = gtk_mod._build_eye_svg(True).decode('utf-8')
+        # Verify shared SVG eye builder produces valid eye and eye-off SVGs without requiring gi.
+        svg_hidden = theme.build_eye_svg(False).decode('utf-8')
+        svg_shown = theme.build_eye_svg(True).decode('utf-8')
         ET.fromstring(svg_hidden)
         ET.fromstring(svg_shown)
         self.assertNotIn('<line', svg_hidden)

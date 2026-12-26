@@ -39,6 +39,7 @@ from .theme import (
     PRIMARY_HOVER,
     SUBTEXT,
     TEXT,
+    build_eye_svg,
     find_asset,
 )
 
@@ -218,36 +219,6 @@ def _ensure_css() -> None:
     _CSS_INSTALLED = True
 
 
-def _build_eye_svg(revealed: bool, color: str = MUTED_ICON, bg: str = BG) -> bytes:
-    """Build eye / eye-off SVG bytes from assets/eye.svg (or inline fallback)."""
-    eye_path = find_asset('eye.svg')
-    if eye_path is not None:
-        try:
-            svg = eye_path.read_text(encoding='utf-8')
-            svg = svg.replace('currentColor', color)
-            if revealed and '</svg>' in svg:
-                slash = (
-                    f'<line x1="3" y1="3" x2="21" y2="21" stroke="{bg}" stroke-width="4.0" stroke-linecap="round"/>'
-                    f'<line x1="3" y1="3" x2="21" y2="21" stroke="{color}" stroke-width="1.8" stroke-linecap="round"/>'
-                )
-                svg = svg.replace('</svg>', slash + '</svg>', 1)
-            return svg.encode('utf-8')
-        except OSError:
-            pass
-    slash = (
-        f'<line x1="3" y1="3" x2="21" y2="21" stroke="{bg}" stroke-width="4.0" stroke-linecap="round"/>'
-        f'<line x1="3" y1="3" x2="21" y2="21" stroke="{color}" stroke-width="1.8" stroke-linecap="round"/>'
-        if revealed
-        else ''
-    )
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" '
-        f'fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
-        f'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/>'
-        f'<circle cx="12" cy="12" r="3"/>{slash}</svg>'
-    ).encode('utf-8')
-
-
 def _make_svg_image(svg_bytes: bytes, size: int) -> Gtk.Image | None:
     try:
         texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(svg_bytes))
@@ -315,7 +286,7 @@ def _create_password_field(parent: Gtk.Box, label_text: str) -> Gtk.Entry:
     eye_btn.add_css_class('fv-eye-btn')
 
     def _set_eye_icon() -> None:
-        img = _make_svg_image(_build_eye_svg(state['revealed']), 20)
+        img = _make_svg_image(build_eye_svg(state['revealed']), 20)
         if img is not None:
             eye_btn.set_child(img)
         else:
