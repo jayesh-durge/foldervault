@@ -28,6 +28,7 @@ APP_BIN="$HOME/.local/bin/foldervault"
 APP_LIB="$HOME/.local/lib/foldervault"
 APP_DESKTOP="$XDG_DATA_HOME/applications/io.github.foldervault.FolderVault.desktop"
 APP_ICON="$XDG_DATA_HOME/icons/hicolor/scalable/apps/foldervault.svg"
+APP_ASSETS="$XDG_DATA_HOME/foldervault/assets"
 
 has_manager() { command -v "$1" >/dev/null 2>&1; }
 
@@ -98,7 +99,7 @@ PY
     fi
 
     local missing_pkg=()
-    for rel in __init__.py __main__.py app.py backends.py core.py menu.py ui/gtk_ui.py ui/tk_ui.py; do
+    for rel in __init__.py __main__.py app.py backends.py core.py menu.py ui/__init__.py ui/theme.py ui/gtk.py ui/tk.py; do
         [ -f "$lib_dir/$rel" ] || missing_pkg+=("$rel")
     done
     if [ "${#missing_pkg[@]}" -eq 0 ]; then
@@ -107,11 +108,21 @@ PY
         fail "Missing package files in $lib_dir: ${missing_pkg[*]}"
     fi
 
-    # Desktop entry and icon
+    # Desktop entry, icon, and dialog assets
     if [ -f "$APP_ICON" ]; then
         pass "Application icon installed ($APP_ICON)"
     else
         fail "Application icon missing ($APP_ICON)"
+    fi
+
+    local missing_assets=()
+    for asset in foldervault.svg eye.svg; do
+        [ -f "$APP_ASSETS/$asset" ] || missing_assets+=("$asset")
+    done
+    if [ "${#missing_assets[@]}" -eq 0 ]; then
+        pass "Dialog assets installed ($APP_ASSETS)"
+    else
+        fail "Missing dialog assets in $APP_ASSETS: ${missing_assets[*]}"
     fi
 
     local desktop_file="$APP_DESKTOP"
@@ -244,9 +255,12 @@ exec "$PYTHON_BIN" -m foldervault "\$@"
 EOF
 chmod +x "$BIN_PATH"
 
-# Install scalable application icon for desktop entry, file-manager menus, and notifications.
-install -d "$(dirname "$APP_ICON")"
-install -m 644 "$REPO_ROOT/assets/folderlock-logo-block.svg" "$APP_ICON"
+# Install scalable application icon and dialog SVG assets.
+install -d "$(dirname "$APP_ICON")" "$APP_ASSETS"
+rm -f -- "$APP_ASSETS/folderlock-logo-block.svg"
+install -m 644 "$REPO_ROOT/assets/foldervault.svg" "$APP_ICON"
+install -m 644 "$REPO_ROOT/assets/foldervault.svg" "$APP_ASSETS/foldervault.svg"
+install -m 644 "$REPO_ROOT/assets/eye.svg" "$APP_ASSETS/eye.svg"
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f "$XDG_DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
 fi

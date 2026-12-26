@@ -239,6 +239,109 @@ class TestPythonFileManagerExtensions(unittest.TestCase):
 
             self.assertEqual(menu.get_menu_actions('file://remote.example/tmp/dir'), [])
 
+    def test_cross_os_prompts_messages_and_ui_consistency(self) -> None:
+        from foldervault import app as fv_app
+        from foldervault.ui import theme
+
+        # Static toggle labels must match across Dolphin, Thunar, and Windows Explorer.
+        dolphin_raw = (REPO_ROOT / 'integrations/dolphin/foldervault.desktop').read_text(encoding='utf-8')
+        thunar_raw = (REPO_ROOT / 'integrations/thunar/install_action.py').read_text(encoding='utf-8')
+        win_raw = (REPO_ROOT / 'scripts/windows/install.ps1').read_text(encoding='utf-8')
+        for text in (dolphin_raw, thunar_raw, win_raw):
+            self.assertIn('FolderVault (Lock / Unlock)', text)
+
+        # Shared UI constants must be used by both GTK and Tk frontends.
+        gtk_src = (REPO_ROOT / 'foldervault/ui/gtk.py').read_text(encoding='utf-8')
+        tk_src = (REPO_ROOT / 'foldervault/ui/tk.py').read_text(encoding='utf-8')
+        for symbol in (
+            'DIALOG_TITLE_PREFIX',
+            'LABEL_PASSWORD',
+            'LABEL_CONFIRM_PASSWORD',
+            'BTN_CONTINUE',
+            'BTN_CANCEL',
+            'BTN_OK',
+            'ERR_ENTER_PASSWORD',
+            'ERR_PASSWORD_MISMATCH',
+            'ERROR_HEADING',
+            'find_asset',
+        ):
+            self.assertIn(symbol, gtk_src, f'gtk.py missing {symbol}')
+            self.assertIn(symbol, tk_src, f'tk.py missing {symbol}')
+        self.assertNotIn('notify-send', gtk_src)
+        self.assertNotIn('notify-send', tk_src)
+
+        # execute_action() must emit uniform prompt tuples and Action: path notifications.
+        prompts: list[tuple[str, str, bool]] = []
+        notes: list[tuple[str, str]] = []
+
+        def fake_prompt(title: str, prompt: str, confirm: bool):
+            prompts.append((title, prompt, confirm))
+            return 'correcthorse'
+
+        with (
+            mock.patch.object(fv_app, 'get_folder_state', return_value='normal'),
+            mock.patch.object(fv_app, 'encrypt_folder', return_value={'plain': '/tmp/Docs'}),
+        ):
+            fv_app.execute_action('toggle', '/tmp/Docs', fake_prompt, lambda t, m: notes.append((t, m)))
+        with (
+            mock.patch.object(fv_app, 'get_folder_state', return_value='locked_inplace'),
+            mock.patch.object(fv_app, 'unlock_folder', return_value='/tmp/Docs'),
+        ):
+            fv_app.execute_action('toggle', '/tmp/Docs', fake_prompt, lambda t, m: notes.append((t, m)))
+        with (
+            mock.patch.object(fv_app, 'get_folder_state', return_value='unlocked_inplace'),
+            mock.patch.object(fv_app, 'lock_folder', return_value='/tmp/Docs'),
+        ):
+            fv_app.execute_action('toggle', '/tmp/Docs', fake_prompt, lambda t, m: notes.append((t, m)))
+
+        self.assertEqual(prompts, [(*theme.PROMPT_ENCRYPT, True), (*theme.PROMPT_UNLOCK, False)])
+        self.assertEqual(notes, [
+            (theme.APP_NAME, 'Encrypted and unlocked: /tmp/Docs'),
+            (theme.APP_NAME, 'Unlocked: /tmp/Docs'),
+            (theme.APP_NAME, 'Locked: /tmp/Docs'),
+        ])
+
+        # Verify GTK4 SVG eye builder produces valid eye and eye-off SVGs.
+        from foldervault.ui import gtk as gtk_mod
+        svg_hidden = gtk_mod._build_eye_svg(False).decode('utf-8')
+        svg_shown = gtk_mod._build_eye_svg(True).decode('utf-8')
+        ET.fromstring(svg_hidden)
+        ET.fromstring(svg_shown)
+        self.assertNotIn('<line', svg_hidden)
+        self.assertIn('<line', svg_shown)
+
+    def test_menu_tooltips_are_uniform_across_states(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            normal = root / 'Normal'
+            normal.mkdir()
+            locked = root / 'Locked'
+            locked.mkdir()
+            (locked / menu.CONFIG).write_text('conf\n', encoding='utf-8')
+            unlocked = root / 'Unlocked'
+            unlocked.mkdir()
+            hidden = root / '.Unlocked.foldervault'
+            hidden.mkdir()
+            (hidden / menu.CONFIG).write_text('conf\n', encoding='utf-8')
+            legacy = root / 'Legacy'
+            legacy.mkdir()
+            (legacy / menu.CONFIG).write_text('conf\n', encoding='utf-8')
+            legacy_plain = root / 'Legacy-decrypted'
+            legacy_plain.mkdir()
+
+            with mock.patch.object(menu, '_is_mountpoint', side_effect=lambda p: os.path.normpath(p) == os.path.normpath(str(unlocked))):
+                lock_tips = {
+                    menu.get_menu_actions(str(unlocked))[0][2],
+                    menu.get_menu_actions(str(hidden))[0][2],
+                    menu.get_menu_actions(str(legacy_plain))[0][2],
+                }
+                unlock_tips = {
+                    menu.get_menu_actions(str(locked))[0][2],
+                }
+                self.assertEqual(lock_tips, {'Lock this folder without asking for your password'})
+                self.assertEqual(unlock_tips, {'Unlock this folder with your password'})
+                self.assertEqual(menu.get_menu_actions(str(normal))[0][2], 'Set a password and protect this folder')
+
 
 class TestDolphinAndThunarAndWindows(unittest.TestCase):
     def test_dolphin_desktop_structure_and_substitution(self) -> None:
@@ -385,10 +488,14 @@ class TestInstallers(unittest.TestCase):
                 '.local/lib/foldervault/backends.py',
                 '.local/lib/foldervault/core.py',
                 '.local/lib/foldervault/menu.py',
-                '.local/lib/foldervault/ui/gtk_ui.py',
-                '.local/lib/foldervault/ui/tk_ui.py',
+                '.local/lib/foldervault/ui/__init__.py',
+                '.local/lib/foldervault/ui/theme.py',
+                '.local/lib/foldervault/ui/gtk.py',
+                '.local/lib/foldervault/ui/tk.py',
                 '.local/share/applications/io.github.foldervault.FolderVault.desktop',
                 '.local/share/icons/hicolor/scalable/apps/foldervault.svg',
+                '.local/share/foldervault/assets/foldervault.svg',
+                '.local/share/foldervault/assets/eye.svg',
                 '.local/share/nautilus-python/extensions/foldervault.py',
                 '.local/share/nemo-python/extensions/foldervault.py',
                 '.local/share/caja-python/extensions/foldervault.py',
@@ -454,6 +561,7 @@ class TestInstallers(unittest.TestCase):
             self.assertFalse((fake_home / '.local/bin/foldervault').exists())
             self.assertFalse((fake_home / '.local/lib/foldervault').exists())
             self.assertFalse((fake_home / '.local/share/icons/hicolor/scalable/apps/foldervault.svg').exists())
+            self.assertFalse((fake_home / '.local/share/foldervault/assets').exists())
             self.assertTrue((vault_dir / 'gocryptfs.conf').is_file())
             uca_root = ET.parse(fake_home / '.config/thunar/uca.xml').getroot()
             self.assertEqual(

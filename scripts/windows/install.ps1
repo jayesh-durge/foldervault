@@ -115,7 +115,9 @@ function Invoke-Verify {
         "foldervault\backends.py",
         "foldervault\core.py",
         "foldervault\menu.py",
-        "foldervault\ui\tk_ui.py"
+        "foldervault\ui\__init__.py",
+        "foldervault\ui\theme.py",
+        "foldervault\ui\tk.py"
     )
     $missing = @()
     foreach ($rel in $requiredFiles) {
@@ -144,7 +146,7 @@ function Invoke-Verify {
     }
 
     # Explorer context menu registry keys
-    $iconPath = Join-Path $InstallDir "assets\folderlock-logo-block.ico"
+    $iconPath = Join-Path $InstallDir "assets\foldervault.ico"
     if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
         Write-Pass "Menu bar icon installed ($iconPath)"
     } else {
@@ -263,13 +265,19 @@ Copy-Item -Path $SourceLauncher -Destination $LauncherPath -Force
 $SourceAssets = Join-Path $RepoRoot "assets"
 $TargetAssets = Join-Path $InstallDir "assets"
 New-Item -ItemType Directory -Path $TargetAssets -Force | Out-Null
-foreach ($assetName in @("folderlock-logo-block.svg", "folderlock-logo-block.ico", "eye.svg")) {
+foreach ($legacyAsset in @("folderlock-logo-block.svg", "folderlock-logo-block.ico")) {
+    $legacyPath = Join-Path $TargetAssets $legacyAsset
+    if (Test-Path -LiteralPath $legacyPath -PathType Leaf) {
+        Remove-Item -LiteralPath $legacyPath -Force
+    }
+}
+foreach ($assetName in @("foldervault.svg", "foldervault.ico", "eye.svg")) {
     $srcAsset = Join-Path $SourceAssets $assetName
     if (Test-Path -LiteralPath $srcAsset -PathType Leaf) {
         Copy-Item -Path $srcAsset -Destination (Join-Path $TargetAssets $assetName) -Force
     }
 }
-$IconPath = Join-Path $TargetAssets "folderlock-logo-block.ico"
+$IconPath = Join-Path $TargetAssets "foldervault.ico"
 
 # Register per-user context menu on folders (no Administrator privileges required).
 $CommandKey = Join-Path $RegKey "command"

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/folderlock-logo-block.svg" alt="FolderVault logo" width="112" />
+  <img src="assets/foldervault.svg" alt="FolderVault logo" width="112" />
 </p>
 
 # FolderVault
@@ -200,6 +200,10 @@ On Windows, `cppcryptfs.exe --tray` is launched automatically if `cppcryptfsctl.
 ## Project Structure
 
 ```text
+assets/
+├── eye.svg                     # Password visibility toggle icon
+├── foldervault.ico             # Windows application and context-menu icon
+└── foldervault.svg             # Scalable application logo and dialog badge
 foldervault/
 ├── __init__.py                 # Package metadata and version
 ├── __main__.py                 # `python -m foldervault` entry point
@@ -209,8 +213,9 @@ foldervault/
 ├── menu.py                     # Stdlib-only state detection and launcher for FM hooks
 └── ui/
     ├── __init__.py
-    ├── gtk_ui.py               # GTK4 password and alert dialogs
-    └── tk_ui.py                # Tkinter fallback dialogs
+    ├── gtk.py                  # GTK4 password and message dialogs
+    ├── theme.py                # Shared UI strings, palette, and asset lookup
+    └── tk.py                   # Tkinter fallback dialogs
 integrations/
 ├── caja/foldervault.py         # MATE Caja extension
 ├── dolphin/foldervault.desktop # KDE Dolphin service menu template

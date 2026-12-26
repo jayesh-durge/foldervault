@@ -3,29 +3,44 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
-import subprocess
 import xml.etree.ElementTree as ET
 from functools import lru_cache
 from pathlib import Path
 
 from ..core import validate_new_password
-
-_MASK_CHAR = '\u2022'  # •
-_BG = '#FFFFFF'
-_FOOTER_BG = '#F9FAFB'
-_BORDER = '#D1D5DB'
-_BORDER_FOCUS = '#2563EB'
-_TEXT = '#111827'
-_SUBTEXT = '#4B5563'
-_LABEL = '#374151'
-_MUTED_ICON = '#6B7280'
-_ICON_HOVER_BG = '#F3F4F6'
-_PRIMARY = '#2563EB'
-_PRIMARY_HOVER = '#1D4ED8'
-_PRIMARY_ACTIVE = '#1E40AF'
-_ERROR = '#B91C1C'
-_BADGE_BG = '#EFF6FF'
+from .theme import (
+    APP_NAME,
+    BG as _BG,
+    BORDER as _BORDER,
+    BORDER_FOCUS as _BORDER_FOCUS,
+    BTN_ACTIVE_BG as _BTN_ACTIVE_BG,
+    BTN_CANCEL,
+    BTN_CONTINUE,
+    BTN_HOVER_BG as _BTN_HOVER_BG,
+    BTN_OK,
+    BTN_SECONDARY_TEXT as _BTN_SECONDARY_TEXT,
+    DIALOG_TITLE_PREFIX,
+    DIVIDER as _DIVIDER,
+    ERROR as _ERROR,
+    ERROR_BORDER as _ERROR_BORDER,
+    ERROR_BG as _ERROR_BG,
+    ERROR_HEADING,
+    ERR_ENTER_PASSWORD,
+    ERR_PASSWORD_MISMATCH,
+    FOOTER_BG as _FOOTER_BG,
+    ICON_HOVER_BG as _ICON_HOVER_BG,
+    LABEL as _LABEL,
+    LABEL_CONFIRM_PASSWORD,
+    LABEL_PASSWORD,
+    MASK_CHAR as _MASK_CHAR,
+    MUTED_ICON as _MUTED_ICON,
+    PRIMARY as _PRIMARY,
+    PRIMARY_ACTIVE as _PRIMARY_ACTIVE,
+    PRIMARY_HOVER as _PRIMARY_HOVER,
+    SUBTEXT as _SUBTEXT,
+    TEXT as _TEXT,
+    find_asset as _find_asset,
+)
 
 
 def _enable_dpi_awareness() -> None:
@@ -57,16 +72,9 @@ def _dpi_scale(widget) -> float:
         return 1.0
 
 
-def _find_asset(filename: str) -> Path | None:
-    """Locate an asset file in an installed or source checkout layout."""
-    root = Path(__file__).resolve().parents[2]
-    candidate = root / 'assets' / filename
-    return candidate if candidate.is_file() else None
-
-
 def _find_window_icon() -> str | None:
-    """Locate folderlock-logo-block.ico in an installed or source checkout layout."""
-    ico = _find_asset('folderlock-logo-block.ico')
+    """Locate foldervault.ico in an installed or source checkout layout."""
+    ico = _find_asset('foldervault.ico')
     return str(ico) if ico else None
 
 
@@ -201,7 +209,7 @@ def _draw_lock_badge(parent) -> object:
     size = round(40 * s)
     canvas = tk.Canvas(parent, width=size, height=size, bg=_BG, highlightthickness=0, bd=0)
     k = size / 256.0
-    # Match assets/folderlock-logo-block.svg geometry and palette.
+    # Match assets/foldervault.svg geometry and palette.
     # Shackle depth + outline + inner band
     canvas.create_arc(86 * k + 10 * k, 28 * k + 10 * k, 170 * k + 10 * k, 112 * k + 10 * k, start=0, extent=180, style='arc', outline='#14213D', width=max(2, 26 * k))
     canvas.create_line(96 * k, 80 * k, 96 * k, 102 * k, fill='#14213D', width=max(2, 26 * k))
@@ -229,7 +237,7 @@ def _draw_error_badge(parent) -> object:
     size = round(40 * s)
     canvas = tk.Canvas(parent, width=size, height=size, bg=_BG, highlightthickness=0, bd=0)
     pad = max(1, round(2 * s))
-    canvas.create_oval(pad, pad, size - pad, size - pad, fill='#FEF2F2', outline='#FECACA', width=max(1, round(s)))
+    canvas.create_oval(pad, pad, size - pad, size - pad, fill=_ERROR_BG, outline=_ERROR_BORDER, width=max(1, round(s)))
     cx = size / 2
     canvas.create_line(cx, 11 * s, cx, 23 * s, fill=_ERROR, width=max(2, round(2.6 * s)), capstyle='round')
     r = max(1.4, 1.8 * s)
@@ -400,21 +408,10 @@ def _center_window(root, min_width: int = 392) -> None:
 
 
 def notify(title: str, message: str, error: bool = False) -> None:
-    if not error and shutil.which('notify-send'):
-        try:
-            subprocess.Popen(
-                ['notify-send', '--app-name=FolderVault', '--icon=foldervault', '--', title, message],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            return
-        except OSError:
-            pass
     _enable_dpi_awareness()
     import tkinter as tk
     root = tk.Tk()
-    heading = 'Action could not complete' if error else title
+    heading = ERROR_HEADING if error else title
     root.title(title)
     root.configure(bg=_BG)
     root.resizable(False, False)
@@ -451,11 +448,11 @@ def notify(title: str, message: str, error: bool = False) -> None:
         wraplength=round(310 * s),
     ).pack(fill='x', pady=(round(4 * s), 0))
 
-    tk.Frame(root, bg='#E5E7EB', height=1).pack(fill='x')
+    tk.Frame(root, bg=_DIVIDER, height=1).pack(fill='x')
     footer = tk.Frame(root, bg=_FOOTER_BG, padx=round(22 * s), pady=round(12 * s))
     footer.pack(fill='x')
 
-    ok_btn = tk.Button(footer, text='OK', command=root.destroy)
+    ok_btn = tk.Button(footer, text=BTN_OK, command=root.destroy)
     _style_flat_button(ok_btn, bg=_PRIMARY, hover_bg=_PRIMARY_HOVER, active_bg=_PRIMARY_ACTIVE, fg='#FFFFFF')
     ok_btn.pack(side='right')
 
@@ -470,7 +467,7 @@ def ask_password(title: str, prompt: str, confirm: bool = False) -> str | None:
     _enable_dpi_awareness()
     import tkinter as tk
     root = tk.Tk()
-    root.title(f'FolderVault \u2014 {title}')
+    root.title(f'{DIALOG_TITLE_PREFIX}{title}')
     root.configure(bg=_BG)
     root.resizable(False, False)
     root.attributes('-topmost', True)
@@ -507,10 +504,10 @@ def ask_password(title: str, prompt: str, confirm: bool = False) -> str | None:
         wraplength=290,
     ).pack(fill='x', pady=(2, 0))
 
-    entry, _entry_eye = _create_password_field(body, 'Password')
+    entry, _entry_eye = _create_password_field(body, LABEL_PASSWORD)
     confirm_entry = None
     if confirm:
-        confirm_entry, _confirm_eye = _create_password_field(body, 'Confirm password')
+        confirm_entry, _confirm_eye = _create_password_field(body, LABEL_CONFIRM_PASSWORD)
 
     error_var = tk.StringVar(value='')
     error_label = tk.Label(
@@ -539,7 +536,7 @@ def ask_password(title: str, prompt: str, confirm: bool = False) -> str | None:
     def submit(_event=None):
         password = entry.get()
         if not password:
-            set_error('Enter a password.')
+            set_error(ERR_ENTER_PASSWORD)
             entry.focus_set()
             return
         if confirm_entry is not None:
@@ -549,7 +546,7 @@ def ask_password(title: str, prompt: str, confirm: bool = False) -> str | None:
                 entry.focus_set()
                 return
             if password != confirm_entry.get():
-                set_error('Passwords do not match.')
+                set_error(ERR_PASSWORD_MISMATCH)
                 confirm_entry.delete(0, tk.END)
                 confirm_entry.focus_set()
                 return
@@ -568,16 +565,16 @@ def ask_password(title: str, prompt: str, confirm: bool = False) -> str | None:
     root.bind('<Escape>', lambda _e: root.destroy())
 
     # Subtle divider + footer action bar.
-    tk.Frame(root, bg='#E5E7EB', height=1).pack(fill='x')
+    tk.Frame(root, bg=_DIVIDER, height=1).pack(fill='x')
     footer = tk.Frame(root, bg=_FOOTER_BG, padx=22, pady=12)
     footer.pack(fill='x')
 
-    ok_btn = tk.Button(footer, text='Continue', command=submit)
+    ok_btn = tk.Button(footer, text=BTN_CONTINUE, command=submit)
     _style_flat_button(ok_btn, bg=_PRIMARY, hover_bg=_PRIMARY_HOVER, active_bg=_PRIMARY_ACTIVE, fg='#FFFFFF')
     ok_btn.pack(side='right')
 
-    cancel_btn = tk.Button(footer, text='Cancel', command=root.destroy)
-    _style_flat_button(cancel_btn, bg='#FFFFFF', hover_bg='#F3F4F6', active_bg='#E5E7EB', fg='#1F2937', border=_BORDER)
+    cancel_btn = tk.Button(footer, text=BTN_CANCEL, command=root.destroy)
+    _style_flat_button(cancel_btn, bg='#FFFFFF', hover_bg=_BTN_HOVER_BG, active_bg=_BTN_ACTIVE_BG, fg=_BTN_SECONDARY_TEXT, border=_BORDER)
     cancel_btn.pack(side='right', padx=(0, 8))
 
     # Enforce clean minimum width and center dialog on screen.
@@ -592,4 +589,4 @@ def run_tk(action: str, path: str, executor) -> None:
     try:
         executor(action, path, ask_password, notify)
     except Exception as exc:
-        notify('FolderVault', str(exc), error=True)
+        notify(APP_NAME, str(exc), error=True)

@@ -48,6 +48,7 @@ PY
     fi
 fi
 
-rm -rf -- "$HOME_DIR/.local/lib/foldervault"
+rm -rf -- "$HOME_DIR/.local/lib/foldervault" "$DATA_HOME/foldervault/assets"
+rmdir -- "$DATA_HOME/foldervault" 2>/dev/null || true
 printf '%s\n' 'FolderVault application and integrations removed.' \
     'User configuration, logs, and encrypted folders were preserved.'
