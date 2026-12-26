@@ -144,6 +144,13 @@ function Invoke-Verify {
     }
 
     # Explorer context menu registry keys
+    $iconPath = Join-Path $InstallDir "assets\folderlock-logo-block.ico"
+    if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
+        Write-Pass "Menu bar icon installed ($iconPath)"
+    } else {
+        Write-Fail "Menu bar icon missing ($iconPath)"
+    }
+
     $cmdKey = Join-Path $RegKey "command"
     if ((Test-Path $RegKey) -and (Test-Path $cmdKey)) {
         $cmdVal = (Get-ItemProperty -Path $cmdKey -Name "(Default)")."(Default)"
@@ -253,18 +260,28 @@ try {
     throw
 }
 Copy-Item -Path $SourceLauncher -Destination $LauncherPath -Force
+$SourceAssets = Join-Path $RepoRoot "assets"
+$TargetAssets = Join-Path $InstallDir "assets"
+New-Item -ItemType Directory -Path $TargetAssets -Force | Out-Null
+foreach ($assetName in @("folderlock-logo-block.svg", "folderlock-logo-block.ico", "eye.svg")) {
+    $srcAsset = Join-Path $SourceAssets $assetName
+    if (Test-Path -LiteralPath $srcAsset -PathType Leaf) {
+        Copy-Item -Path $srcAsset -Destination (Join-Path $TargetAssets $assetName) -Force
+    }
+}
+$IconPath = Join-Path $TargetAssets "folderlock-logo-block.ico"
 
 # Register per-user context menu on folders (no Administrator privileges required).
 $CommandKey = Join-Path $RegKey "command"
 New-Item -Path $CommandKey -Force | Out-Null
-Set-ItemProperty -Path $RegKey -Name "(Default)" -Value "FolderVault (Encrypt / Lock / Unlock)"
-Set-ItemProperty -Path $RegKey -Name "Icon" -Value "shell32.dll,47"
+Set-ItemProperty -Path $RegKey -Name "(Default)" -Value "FolderVault (Lock / Unlock)"
+Set-ItemProperty -Path $RegKey -Name "Icon" -Value $IconPath
 $Cmd = "`"$PythonW`" `"$LauncherPath`" toggle `"%1`""
 Set-ItemProperty -Path $CommandKey -Name "(Default)" -Value $Cmd
 
 Write-Host ""
 Write-Host "Installed FolderVault for Windows File Explorer."
-Write-Host "Right-click any folder -> FolderVault (Encrypt / Lock / Unlock)."
+Write-Host "Right-click any folder -> FolderVault (Lock / Unlock)."
 Write-Host "(On Windows 11, click 'Show more options' or hold Shift while right-clicking.)"
 Write-Host "To uninstall, run: .\scripts\windows\install.ps1 -Uninstall"
 

@@ -4,9 +4,9 @@ MimeType=inode/directory;
 X-KDE-ServiceTypes=KonqPopupMenu/Plugin
 X-KDE-Priority=TopLevel
 Actions=toggle;
-Icon=security-high
+Icon=foldervault
 
 [Desktop Action toggle]
-Name=FolderVault (Encrypt / Lock / Unlock)
-Icon=security-high
+Name=FolderVault (Lock / Unlock)
+Icon=foldervault
 Exec="__BIN__" toggle %f

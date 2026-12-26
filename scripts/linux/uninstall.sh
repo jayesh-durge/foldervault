@@ -9,6 +9,7 @@ rm -f -- "$HOME_DIR/.local/bin/foldervault" \
     "$HOME_DIR/.local/share/applications/foldervault.desktop" \
     "$DATA_HOME/applications/foldervault.desktop" \
     "$DATA_HOME/applications/io.github.foldervault.FolderVault.desktop" \
+    "$DATA_HOME/icons/hicolor/scalable/apps/foldervault.svg" \
     "$DATA_HOME/nautilus-python/extensions/foldervault.py" \
     "$DATA_HOME/nemo-python/extensions/foldervault.py" \
     "$DATA_HOME/caja-python/extensions/foldervault.py" \

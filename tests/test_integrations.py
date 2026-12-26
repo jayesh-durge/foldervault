@@ -250,10 +250,12 @@ class TestDolphinAndThunarAndWindows(unittest.TestCase):
         self.assertEqual(entry['MimeType'], 'inode/directory;')
         self.assertEqual(entry['X-KDE-Priority'], 'TopLevel')
         self.assertEqual(entry['Actions'], 'toggle;')
+        self.assertEqual(entry['Icon'], 'foldervault')
         self.assertNotIn('X-KDE-Submenu', entry)
         action = cp['Desktop Action toggle']
         self.assertEqual(action['Exec'], '"__BIN__" toggle %f')
-        self.assertIn('FolderVault', action['Name'])
+        self.assertEqual(action['Name'], 'FolderVault (Lock / Unlock)')
+        self.assertEqual(action['Icon'], 'foldervault')
 
     def test_thunar_preserves_existing_actions_and_is_valid_xml(self) -> None:
         with tempfile.TemporaryDirectory() as fake_home:
@@ -286,6 +288,8 @@ class TestDolphinAndThunarAndWindows(unittest.TestCase):
             ids = [a.findtext('unique-id') for a in root.findall('action')]
             self.assertEqual(ids, ['existing-term', 'foldervault-toggle'])
             fv = [a for a in root.findall('action') if a.findtext('unique-id') == 'foldervault-toggle'][0]
+            self.assertEqual(fv.findtext('name'), 'FolderVault (Lock / Unlock)')
+            self.assertEqual(fv.findtext('icon'), 'foldervault')
             self.assertEqual(fv.findtext('command'), f'"{bin_with_spaces}" toggle %f')
             if shutil.which('xmllint'):
                 subprocess.run(['xmllint', '--noout', str(uca)], check=True)
@@ -384,6 +388,7 @@ class TestInstallers(unittest.TestCase):
                 '.local/lib/foldervault/ui/gtk_ui.py',
                 '.local/lib/foldervault/ui/tk_ui.py',
                 '.local/share/applications/io.github.foldervault.FolderVault.desktop',
+                '.local/share/icons/hicolor/scalable/apps/foldervault.svg',
                 '.local/share/nautilus-python/extensions/foldervault.py',
                 '.local/share/nemo-python/extensions/foldervault.py',
                 '.local/share/caja-python/extensions/foldervault.py',
@@ -448,6 +453,7 @@ class TestInstallers(unittest.TestCase):
             self.assertIn('removed', uninst.stdout.lower())
             self.assertFalse((fake_home / '.local/bin/foldervault').exists())
             self.assertFalse((fake_home / '.local/lib/foldervault').exists())
+            self.assertFalse((fake_home / '.local/share/icons/hicolor/scalable/apps/foldervault.svg').exists())
             self.assertTrue((vault_dir / 'gocryptfs.conf').is_file())
             uca_root = ET.parse(fake_home / '.config/thunar/uca.xml').getroot()
             self.assertEqual(

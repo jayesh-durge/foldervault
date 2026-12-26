@@ -141,7 +141,7 @@ def notify(title: str, message: str, error: bool = False) -> None:
     if not error and shutil.which('notify-send'):
         try:
             subprocess.Popen(
-                ['notify-send', '--app-name=FolderVault', '--icon=security-high', '--', title, message],
+                ['notify-send', '--app-name=FolderVault', '--icon=foldervault', '--', title, message],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

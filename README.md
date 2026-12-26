@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/folderlock-logo-block.svg" alt="FolderVault logo" width="112" />
+</p>
+
 # FolderVault
 
 FolderVault is a cross-platform desktop and CLI utility for in-place folder encryption with right-click file-manager integration. On Linux it delegates encryption and mounting to **gocryptfs** and **FUSE**; on Windows it delegates to **cppcryptfs** and **Dokany**.
@@ -151,7 +155,7 @@ No Administrator privileges are required for registering FolderVault itself (onl
 
 - **From your file manager**: right-click a folder and select the FolderVault action (on Windows 11, open **Show more options** or hold **Shift** while right-clicking).
   - Nautilus, Nemo, and Caja show state-specific **Lock Folder** / **Unlock Folder** labels.
-  - Dolphin, Thunar, and Windows Explorer show **FolderVault (Encrypt / Lock / Unlock)**, which invokes `toggle`.
+  - Dolphin, Thunar, and Windows Explorer show **FolderVault (Lock / Unlock)**, which invokes `toggle`.
 - **From a terminal**:
 
   ```bash

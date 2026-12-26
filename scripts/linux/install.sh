@@ -27,6 +27,7 @@ XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 APP_BIN="$HOME/.local/bin/foldervault"
 APP_LIB="$HOME/.local/lib/foldervault"
 APP_DESKTOP="$XDG_DATA_HOME/applications/io.github.foldervault.FolderVault.desktop"
+APP_ICON="$XDG_DATA_HOME/icons/hicolor/scalable/apps/foldervault.svg"
 
 has_manager() { command -v "$1" >/dev/null 2>&1; }
 
@@ -106,7 +107,13 @@ PY
         fail "Missing package files in $lib_dir: ${missing_pkg[*]}"
     fi
 
-    # Desktop entry
+    # Desktop entry and icon
+    if [ -f "$APP_ICON" ]; then
+        pass "Application icon installed ($APP_ICON)"
+    else
+        fail "Application icon missing ($APP_ICON)"
+    fi
+
     local desktop_file="$APP_DESKTOP"
     if [ -f "$desktop_file" ]; then
         pass "Desktop entry installed ($desktop_file)"
@@ -237,14 +244,21 @@ exec "$PYTHON_BIN" -m foldervault "\$@"
 EOF
 chmod +x "$BIN_PATH"
 
+# Install scalable application icon for desktop entry, file-manager menus, and notifications.
+install -d "$(dirname "$APP_ICON")"
+install -m 644 "$REPO_ROOT/assets/folderlock-logo-block.svg" "$APP_ICON"
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f "$XDG_DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
+fi
+
 # Remove legacy desktop filename if present so notifications match the app_id.
 rm -f "$HOME/.local/share/applications/foldervault.desktop" "$XDG_DATA_HOME/applications/foldervault.desktop"
 cat > "$APP_DESKTOP" <<EOF
 [Desktop Entry]
 Name=FolderVault
-Comment=FolderVault - encrypt, unlock, and lock folders with gocryptfs
+Comment=FolderVault - lock and unlock folders with gocryptfs
 Exec="$BIN_PATH" toggle %f
-Icon=security-high
+Icon=foldervault
 Terminal=false
 Type=Application
 Categories=Utility;Security;

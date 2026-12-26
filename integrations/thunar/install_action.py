@@ -20,18 +20,29 @@ def install_thunar_action(bin_path: str):
     for action in root.findall('action'):
         uid = action.find('unique-id')
         if uid is not None and uid.text == 'foldervault-toggle':
+            icon = action.find('icon')
+            if icon is None:
+                icon = ET.SubElement(action, 'icon')
+            icon.text = 'foldervault'
+            name = action.find('name')
+            if name is None:
+                name = ET.SubElement(action, 'name')
+            name.text = 'FolderVault (Lock / Unlock)'
+            desc = action.find('description')
+            if desc is not None:
+                desc.text = 'Lock or unlock this folder in-place'
             cmd = action.find('command')
             if cmd is not None:
                 cmd.text = f'"{bin_path}" toggle %f'
             break
     else:
         action = ET.SubElement(root, 'action')
-        ET.SubElement(action, 'icon').text = 'security-high'
-        ET.SubElement(action, 'name').text = 'FolderVault (Encrypt / Lock / Unlock)'
+        ET.SubElement(action, 'icon').text = 'foldervault'
+        ET.SubElement(action, 'name').text = 'FolderVault (Lock / Unlock)'
         ET.SubElement(action, 'submenu').text = ''
         ET.SubElement(action, 'unique-id').text = 'foldervault-toggle'
         ET.SubElement(action, 'command').text = f'"{bin_path}" toggle %f'
-        ET.SubElement(action, 'description').text = 'Encrypt, unlock, or lock this folder in-place'
+        ET.SubElement(action, 'description').text = 'Lock or unlock this folder in-place'
         ET.SubElement(action, 'range').text = '*'
         ET.SubElement(action, 'patterns').text = '*'
         ET.SubElement(action, 'directories')
